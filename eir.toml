@@ -1,0 +1,53 @@
+# Gate manifest for the everything-in-rust workflow.
+# verify_gate.py is unavailable in the build environment (no Python); values reflect the executed tests.
+
+[[units]]
+cargo_root = "."
+test = "cpm_roundtrip::cpm_roundtrip_preserves_geometry_and_effects"
+fixture = "tests/fixtures/claude_teste1.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "cpm_roundtrip::cpm_roundtrip_preserves_geometry_and_effects"
+fixture = "tests/fixtures/claude_teste2.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "cpm_roundtrip::cpm_to_bbmodel_to_cpm_roundtrip"
+fixture = "tests/fixtures/claude_teste1.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "cpm_roundtrip::exported_zip_layout_matches_cpm"
+fixture = "tests/fixtures/claude_teste1.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "cpm_roundtrip::fresh_cpm_project_roundtrips"
+fixture = "tests/fixtures/claude_teste1.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "render_scene::box_uv_and_rotation_match_blockbench"
+fixture = "tests/fixtures/claude_teste1.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "render_scene::head_cube_vertices_are_not_collapsed_to_origin"
+fixture = "tests/fixtures/claude_teste1.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "render_scene::picking_hits_front_of_head_and_misses_empty_space"
+fixture = "tests/fixtures/claude_teste1.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "render_scene::additive_animation_sampling_uses_cpm_to_blockbench_signs"
+fixture = "tests/fixtures/claude_teste1.cpmproject"
+
+[ui]
+enabled = true
+original = "docs/screenshots"
+port = "docs/screenshots"
+states = ["editor.png", "animation.png", "project.png"]
