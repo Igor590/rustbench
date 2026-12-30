@@ -43,7 +43,7 @@ shipped in the repository as `tests/fixtures/red_base.cpmproject`.
 | CPM -> bbmodel -> CPM fidelity on all three fixtures | PASS |
 | Zip layout/schema vs CPM expectations | PASS |
 | No `unwrap()`, `expect()`, `todo!()`, `unimplemented!()`, `panic!()`, `unsafe` in `src/` | PASS |
-| Screenshot regression (3 states, all from `red - BASE`) | PASS — `docs/screenshots/{editor,project,textures}.png` |
+| Screenshot regression (3 states, all from `red - BASE`) | PASS — `docs/screenshots/red-base/{editor,project,textures}.png` |
 | `verify_gate.py` / `leaf_order.py` | NOT RUN — Python/Node unavailable in this environment |
 
 Notes from the `red - BASE` fixture:
@@ -56,7 +56,7 @@ Notes from the `red - BASE` fixture:
 - Fixed while validating this model: negative zero (`-0.0`) no longer appears in numeric
   property fields.
 
-## Screenshots (`docs/screenshots/`, 1440x900, release build, `red - BASE`)
+## Screenshots (`docs/screenshots/red-base/`, 1440x900, release build, `red - BASE`)
 - `editor.png` — Element tab with the `head` cube selected, outliner tree, UV overlay and HUD
   (144 FPS, 133 cubes / 1 596 faces / 3 192 triangles / 6 384 vertices).
 - `project.png` — Project tab: name `red - BASE`, 256x256 resolution, CPM settings and statistics.

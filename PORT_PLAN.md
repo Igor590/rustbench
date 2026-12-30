@@ -23,8 +23,8 @@
 | Ray picking + group preference + hidden cubes | `picking_hits_front_of_head_and_misses_empty_space`, `hidden_cubes_are_not_drawn_or_picked` |
 | Orbit camera + projection | `camera_projection_round_trip` |
 | CPM animation sampling (additive/absolute, interpolation, visibility) | `additive_animation_sampling_uses_cpm_to_blockbench_signs`, `animation_sampling_interpolates_and_handles_visibility` |
-| 3D viewport rendering (wgpu offscreen, egui texture) | screenshot regression `docs/screenshots/editor.png` from `red - BASE` (144 FPS, 1 596 faces, 6 384 verts) |
-| Outliner, properties, project/CPM settings, textures tab | screenshots `docs/screenshots/editor.png`, `project.png`, `textures.png` (all from `red - BASE`) |
+| 3D viewport rendering (wgpu offscreen, egui texture) | screenshot regression `docs/screenshots/red-base/editor.png` from `red - BASE` (144 FPS, 1 596 faces, 6 384 verts) |
+| Outliner, properties, project/CPM settings, textures tab | screenshots `docs/screenshots/red-base/{editor,project,textures}.png` (all from `red - BASE`) |
 | UV/texture editor with paint/erase/pick + UV overlay | screenshot `textures.png` / `editor.png` (UV overlay) + manual run |
 | Animation preview tab | `render_scene.rs::additive_animation_sampling_uses_cpm_to_blockbench_signs`, `animation_sampling_interpolates_and_handles_visibility` (the featured `red - BASE` has no animations) |
 | Featured model `red - BASE` fidelity | `cpm_roundtrip_preserves_geometry_and_effects`, `cpm_to_bbmodel_to_cpm_roundtrip`, `red_base_fixture_preserves_all_cubes` |
@@ -55,7 +55,7 @@
 
 ### Core and integration
 - [x] bbmodel v5 codec -> `src/io/bbmodel.rs`: `cpm_to_bbmodel_to_cpm_roundtrip`, pass
-- [x] wgpu renderer -> `src/render/gpu.rs`: screenshot regression `docs/screenshots/editor.png`
+- [x] wgpu renderer -> `src/render/gpu.rs`: screenshot regression `docs/screenshots/red-base/editor.png`
 - [x] CPM animation sampling -> `src/app.rs::sample_cpm_animation`: 2 tests pass
 - [x] Editor state/undo/file ops -> `src/app.rs`: manual GUI run + screenshots
 
@@ -67,7 +67,7 @@
 ## 5. UI and desktop parity
 <!-- gate:must-be-checked -->
 - [x] Assets reused: none copied from Blockbench (dark palette re-created; default egui fonts; textures come from project files)
-- [x] Each screen and state compared at the same size: main editor (1440x900) with `red - BASE` and the `head` cube selected, project/CPM tab and textures tab, all from `red - BASE`; see `docs/screenshots/`
+- [x] Each screen and state compared at the same size: main editor (1440x900) with `red - BASE` and the `head` cube selected, project/CPM tab and textures tab, all from `red - BASE`; see `docs/screenshots/red-base/`
 - [x] Window: 1440x900 default, minimum 1024x640, native title bar with dirty-state title
 - [ ] Tray, menus, global shortcuts, single instance: not ported (out of scope; in-app menu bar + shortcuts Ctrl+Z/Y/S/O/N/D, Del, F, Space, Esc)
 - [x] Existing user data opens in the port: `red - BASE` and both Claude `.cpmproject` fixtures open, render, edit and export

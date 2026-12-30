@@ -9,7 +9,7 @@
 [![License](https://img.shields.io/badge/license-MIT-18181B?style=flat-square)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-18%20passing-18181B?style=flat-square)](#testing)
 
-<img src="docs/screenshots/editor.png" alt="Rustbench editor with the red - BASE CPM model open" width="100%" />
+<img src="docs/screenshots/red-base/editor.png" alt="Rustbench editor with the red - BASE CPM model open" width="100%" />
 
 </div>
 
@@ -39,7 +39,7 @@ All screenshots show the **`red - BASE`** CPM model (`tests/fixtures/red_base.cp
 
 | Project & CPM settings | Textures, UV overlay and export |
 |---|---|
-| ![Project tab](docs/screenshots/project.png) | ![Textures tab](docs/screenshots/textures.png) |
+| ![Project tab](docs/screenshots/red-base/project.png) | ![Textures tab](docs/screenshots/red-base/textures.png) |
 
 ## Features
 
@@ -149,13 +149,13 @@ rustbench --bench <file> [iterations]           time import/export round trips
 | `RUSTBENCH_ANIM=<index\|name>` / `RUSTBENCH_ANIM_TIME=<ms>` | preview a CPM animation at a given time |
 | `RUSTBENCH_SCREENSHOT=<png>` / `RUSTBENCH_SCREENSHOT_FRAMES=<n>` | save a screenshot and exit |
 
-The screenshots in `docs/screenshots/` were captured from `red - BASE.cpmproject` at 1440x900:
+The screenshots in `docs/screenshots/red-base/` were captured from `red - BASE.cpmproject` at 1440x900:
 
 ```powershell
 $env:RUSTBENCH_OPEN   = "$HOME\Downloads\red - BASE.cpmproject"
 $env:RUSTBENCH_SELECT = "head"
 $env:RUSTBENCH_TAB    = "element"        # project | textures
-$env:RUSTBENCH_SCREENSHOT        = "docs\screenshots\editor.png"
+$env:RUSTBENCH_SCREENSHOT        = "docs\screenshots\red-base\editor.png"
 $env:RUSTBENCH_SCREENSHOT_FRAMES = "160"
 .\target\release\rustbench.exe
 ```
