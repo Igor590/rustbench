@@ -4,12 +4,27 @@
 [[units]]
 cargo_root = "."
 test = "cpm_roundtrip::cpm_roundtrip_preserves_geometry_and_effects"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "cpm_roundtrip::cpm_roundtrip_preserves_geometry_and_effects"
 fixture = "tests/fixtures/claude_teste1.cpmproject"
 
 [[units]]
 cargo_root = "."
 test = "cpm_roundtrip::cpm_roundtrip_preserves_geometry_and_effects"
 fixture = "tests/fixtures/claude_teste2.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "cpm_roundtrip::red_base_fixture_preserves_all_cubes"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "cpm_roundtrip::cpm_to_bbmodel_to_cpm_roundtrip"
+fixture = "tests/fixtures/red_base.cpmproject"
 
 [[units]]
 cargo_root = "."
@@ -24,12 +39,12 @@ fixture = "tests/fixtures/claude_teste1.cpmproject"
 [[units]]
 cargo_root = "."
 test = "cpm_roundtrip::fresh_cpm_project_roundtrips"
-fixture = "tests/fixtures/claude_teste1.cpmproject"
+fixture = "tests/fixtures/red_base.cpmproject"
 
 [[units]]
 cargo_root = "."
 test = "render_scene::box_uv_and_rotation_match_blockbench"
-fixture = "tests/fixtures/claude_teste1.cpmproject"
+fixture = "tests/fixtures/red_base.cpmproject"
 
 [[units]]
 cargo_root = "."
@@ -50,4 +65,4 @@ fixture = "tests/fixtures/claude_teste1.cpmproject"
 enabled = true
 original = "docs/screenshots"
 port = "docs/screenshots"
-states = ["editor.png", "animation.png", "project.png"]
+states = ["editor.png", "project.png", "textures.png"]

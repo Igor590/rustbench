@@ -88,7 +88,10 @@ fn cmp_projects(label: &str, a: &Project, b: &Project, diffs: &mut Vec<String>) 
         if ca.extrude != cb.extrude {
             d(format!("cube {i} '{}' extrude {} vs {}", ca.name, ca.extrude, cb.extrude));
         }
-        if ca.mirror_uv != cb.mirror_uv {
+        // CPM only stores `mirror` for box-UV cubes. Forced per-face cubes bake the
+        // mirroring into their UV rects on import, so the flag itself is not round-tripped;
+        // the effective UVs below still have to match exactly.
+        if ca.box_uv && cb.box_uv && ca.mirror_uv != cb.mirror_uv {
             d(format!("cube {i} '{}' mirror_uv {} vs {}", ca.name, ca.mirror_uv, cb.mirror_uv));
         }
         if ca.visibility != cb.visibility {
@@ -161,7 +164,7 @@ fn assert_clean(label: &str, diffs: Vec<String>) {
 
 #[test]
 fn cpm_roundtrip_preserves_geometry_and_effects() {
-    for name in ["claude_teste1.cpmproject", "claude_teste2.cpmproject"] {
+    for name in ["claude_teste1.cpmproject", "claude_teste2.cpmproject", "red_base.cpmproject"] {
         let bytes = fixture(name);
         let a = io::cpm::import_cpmproject(&bytes, "a").expect("import original");
         let (zip, warnings) = io::cpm::export_cpmproject(&a.project);
@@ -184,7 +187,7 @@ fn cpm_roundtrip_preserves_geometry_and_effects() {
 
 #[test]
 fn cpm_to_bbmodel_to_cpm_roundtrip() {
-    for name in ["claude_teste1.cpmproject", "claude_teste2.cpmproject"] {
+    for name in ["claude_teste1.cpmproject", "claude_teste2.cpmproject", "red_base.cpmproject"] {
         let bytes = fixture(name);
         let a = io::cpm::import_cpmproject(&bytes, "a").expect("import original");
         let text = io::bbmodel::export_bbmodel(&a.project).expect("export bbmodel");
@@ -200,6 +203,47 @@ fn cpm_to_bbmodel_to_cpm_roundtrip() {
         cmp_projects(&format!("{name}->bbmodel->cpm"), &a.project, &c.project, &mut diffs2);
         assert_clean(&format!("{name} cpm->bbmodel->cpm"), diffs2);
     }
+}
+
+#[test]
+fn red_base_fixture_preserves_all_cubes() {
+    let bytes = fixture("red_base.cpmproject");
+    let a = io::cpm::import_cpmproject(&bytes, "red - BASE").expect("import red base");
+    let p = &a.project;
+    assert_eq!(p.cubes.len(), 133);
+    assert_eq!(p.groups.len(), 139);
+    assert_eq!(p.root.len(), 6);
+    assert_eq!((p.texture_width, p.texture_height), (256, 256));
+    assert_eq!(p.textures.len(), 1);
+    let tex = &p.textures[0];
+    assert_eq!((tex.width, tex.height), (512, 512));
+    assert!(p.cpm.animations.is_empty());
+    // 21 cubes carry explicit faceUV; zero-thickness / sub-pixel cubes are forced to
+    // per-face UV by the importer as well, leaving 60 box-UV cubes.
+    assert_eq!(p.cubes.iter().filter(|c| c.box_uv).count(), 60);
+    assert_eq!(p.cubes.iter().filter(|c| !c.box_uv).count(), 73);
+    assert_eq!(p.cubes.iter().filter(|c| c.mirror_uv).count(), 33);
+    // Root part ids and CPM flags survive the import.
+    let roots: Vec<&str> = p
+        .root
+        .iter()
+        .filter_map(|n| match n {
+            Node::Group(id) => p.group(id).map(|g| g.name.as_str()),
+            Node::Cube(_) => None,
+        })
+        .collect();
+    assert_eq!(roots, vec!["head", "body", "left_arm", "right_arm", "left_leg", "right_leg"]);
+    assert!(p.cpm.hide_head_if_skull);
+    assert!(p.cpm.remove_armor_offset);
+    assert!(!p.cpm.remove_bed_offset);
+    assert!(!p.cpm.invis_glow);
+    // Blockbench uniquifies duplicated CPM names on import (cube, cube1, cube2, ...).
+    let names: std::collections::HashSet<&str> = p.cubes.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names.len(), p.cubes.len(), "cube names must be unique after import");
+    assert!(names.contains("cabelofrente"));
+    let groups: Vec<&str> = p.groups.iter().map(|g| g.name.as_str()).collect();
+    assert!(groups.contains(&"glasses"));
+    assert!(groups.contains(&"sombrancelha"));
 }
 
 #[test]

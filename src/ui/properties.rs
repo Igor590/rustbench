@@ -13,8 +13,18 @@ fn label(text: &str) -> RichText {
     RichText::new(text).color(theme::TEXT_DIM).size(12.0)
 }
 
+/// Turns negative zero into positive zero so DragValues never display "-0.0".
+fn nz(v: &mut f32) {
+    if *v == 0.0 {
+        *v = 0.0;
+    }
+}
+
 fn vec3_row(ui: &mut egui::Ui, text: &str, v: &mut [f32; 3], speed: f64, range: RangeInclusive<f32>) -> bool {
     ui.label(label(text));
+    for x in v.iter_mut() {
+        nz(x);
+    }
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
@@ -153,6 +163,7 @@ fn cube_props(app: &mut RustbenchApp, ui: &mut egui::Ui, id: &str) {
         changed |= vec3_row(ui, "Rotation", &mut c.rotation, 1.0, -360.0..=360.0);
         ui.end_row();
         ui.label(label("Inflate"));
+        nz(&mut c.inflate);
         if ui.add(egui::DragValue::new(&mut c.inflate).speed(0.05).range(-16.0..=16.0).max_decimals(3)).changed() {
             changed = true;
         }
@@ -173,6 +184,8 @@ fn cube_props(app: &mut RustbenchApp, ui: &mut egui::Ui, id: &str) {
     });
     egui::Grid::new("cube_uv").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
         ui.label(label("UV offset"));
+        nz(&mut c.uv_offset[0]);
+        nz(&mut c.uv_offset[1]);
         ui.horizontal(|ui| {
             if ui.add(egui::DragValue::new(&mut c.uv_offset[0]).speed(0.25).prefix("X ").max_decimals(3)).changed() {
                 changed = true;
@@ -242,6 +255,9 @@ fn cube_props(app: &mut RustbenchApp, ui: &mut egui::Ui, id: &str) {
         if c.box_uv {
             ui.label(RichText::new(format!("{:.1}, {:.1}, {:.1}, {:.1}", eff[fi][0], eff[fi][1], eff[fi][2], eff[fi][3])).monospace().size(11.5));
         } else {
+            for x in face.uv.iter_mut() {
+                nz(x);
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 for k in 0..4 {

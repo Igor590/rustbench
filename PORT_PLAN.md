@@ -23,28 +23,31 @@
 | Ray picking + group preference + hidden cubes | `picking_hits_front_of_head_and_misses_empty_space`, `hidden_cubes_are_not_drawn_or_picked` |
 | Orbit camera + projection | `camera_projection_round_trip` |
 | CPM animation sampling (additive/absolute, interpolation, visibility) | `additive_animation_sampling_uses_cpm_to_blockbench_signs`, `animation_sampling_interpolates_and_handles_visibility` |
-| 3D viewport rendering (wgpu offscreen, egui texture) | screenshot regression `docs/screenshots/editor.png` (144 FPS, 900 faces) |
-| Outliner, properties, project/CPM settings, textures tab | screenshots `docs/screenshots/editor.png`, `project.png` |
-| UV/texture editor with paint/erase/pick + UV overlay | screenshot `editor.png` (UV overlay) + manual run |
-| Animation preview tab | screenshot `docs/screenshots/animation.png` |
+| 3D viewport rendering (wgpu offscreen, egui texture) | screenshot regression `docs/screenshots/editor.png` from `red - BASE` (144 FPS, 1 596 faces, 6 384 verts) |
+| Outliner, properties, project/CPM settings, textures tab | screenshots `docs/screenshots/editor.png`, `project.png`, `textures.png` (all from `red - BASE`) |
+| UV/texture editor with paint/erase/pick + UV overlay | screenshot `textures.png` / `editor.png` (UV overlay) + manual run |
+| Animation preview tab | `render_scene.rs::additive_animation_sampling_uses_cpm_to_blockbench_signs`, `animation_sampling_interpolates_and_handles_visibility` (the featured `red - BASE` has no animations) |
+| Featured model `red - BASE` fidelity | `cpm_roundtrip_preserves_geometry_and_effects`, `cpm_to_bbmodel_to_cpm_roundtrip`, `red_base_fixture_preserves_all_cubes` |
 | CLI: `--info`, `--export-cpm`, `--export-bbmodel`, `--new-cpm`, `--new-bbmodel`, `--bench` | manual runs recorded in `DELIVERY_REPORT.md` |
 
 ## 3. Oracle
 - Recorder command: n/a (fixtures are real CPM projects copied from the original samples);
   conversion oracle = CPM plugin Java sources in `D:\blockbench-rust\original\cpm-plugin`.
-- Fixtures: `tests/fixtures/claude_teste1.cpmproject`, `tests/fixtures/claude_teste2.cpmproject`.
+- Fixtures: `tests/fixtures/red_base.cpmproject` (copy of the user's `red - BASE.cpmproject`,
+  133 cubes / 139 groups, featured in README and screenshots), `tests/fixtures/claude_teste1.cpmproject`,
+  `tests/fixtures/claude_teste2.cpmproject`.
 - Nondeterministic values and how they are injected: none in the codecs (new UUIDs/store IDs are
   generated only for newly created elements, never for imported ones).
 - Float tolerance: geometry comparisons in tests use 1e-4 (rounding to 2 decimals on export mirrors
   the plugin's BigDecimal fixer).
 - Intentional differences approved by the user: none recorded; documented scope gaps are listed in
   README "Known limitations" (extrude pixel displacement not rendered, linear animation interpolation,
-  CPM plugin only).
+  CPM plugin only, mirror flag baked into UVs for forced per-face cubes as in the CPM plugin).
 
 ## 4. Porting queue (Leaf -> Root, from `leaf_order.py`)
 <!-- gate:must-be-checked -->
 ### Leaf units (no internal imports)
-- [x] `model/parts.rs` (CPM `PlayerPartValues`/`RootGroups` tables) -> `src/model/parts.rs`: fixtures `claude_teste1/2.cpmproject`, round trip 4/4 pass
+- [x] `model/parts.rs` (CPM `PlayerPartValues`/`RootGroups` tables) -> `src/model/parts.rs`: fixtures `red_base`, `claude_teste1/2`, round trip pass
 - [x] `model` data model + box UV (`cube.js updateUV`) -> `src/model/mod.rs`: `render_scene.rs::box_uv_and_rotation_match_blockbench`, pass
 - [x] `util/three_custom.js setShape` -> `src/render/scene.rs::push_cube_geometry`: `head_cube_vertices_are_not_collapsed_to_origin`, pass
 - [x] `CPMCodec`/`FaceUV`/`BlockbenchImport` -> `src/io/cpm.rs` import: `cpm_roundtrip_preserves_geometry_and_effects`, pass
@@ -64,10 +67,10 @@
 ## 5. UI and desktop parity
 <!-- gate:must-be-checked -->
 - [x] Assets reused: none copied from Blockbench (dark palette re-created; default egui fonts; textures come from project files)
-- [x] Each screen and state compared at the same size: main editor (1440x900) with sample 1 selected cube, project/CPM tab with sample 2, animation preview tab; see `docs/screenshots/`
+- [x] Each screen and state compared at the same size: main editor (1440x900) with `red - BASE` and the `head` cube selected, project/CPM tab and textures tab, all from `red - BASE`; see `docs/screenshots/`
 - [x] Window: 1440x900 default, minimum 1024x640, native title bar with dirty-state title
 - [ ] Tray, menus, global shortcuts, single instance: not ported (out of scope; in-app menu bar + shortcuts Ctrl+Z/Y/S/O/N/D, Del, F, Space, Esc)
-- [x] Existing user data opens in the port: both original `.cpmproject` fixtures open, render, edit and export
+- [x] Existing user data opens in the port: `red - BASE` and both Claude `.cpmproject` fixtures open, render, edit and export
 <!-- /gate -->
 
 ## 6. Not verified
@@ -81,4 +84,5 @@
 
 ## 7. Final gate
 `python3 <skill>/scripts/verify_gate.py --root .` — not runnable here (no Python). Manual gate:
-build release OK, 17/17 tests pass, zero `unwrap`/`todo!`/`unsafe` in `src/`, screenshots verified.
+build release OK, 18/18 tests pass, zero `unwrap`/`todo!`/`unsafe` in `src/`, screenshots verified
+(3 states captured from `red - BASE`).

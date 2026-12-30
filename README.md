@@ -7,9 +7,9 @@
 [![Rust](https://img.shields.io/badge/Rust-2024-18181B?style=flat-square&logo=rust&logoColor=FF2A2A)](https://www.rust-lang.org)
 [![egui](https://img.shields.io/badge/UI-egui%200.38%20%2B%20wgpu%2030-18181B?style=flat-square&logo=rust&logoColor=FF2A2A)](https://github.com/emilk/egui)
 [![License](https://img.shields.io/badge/license-MIT-18181B?style=flat-square)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-17%20passing-18181B?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-18%20passing-18181B?style=flat-square)](#testing)
 
-<img src="docs/screenshots/editor.png" alt="Rustbench editor with a CPM project open" width="100%" />
+<img src="docs/screenshots/editor.png" alt="Rustbench editor with the red - BASE CPM model open" width="100%" />
 
 </div>
 
@@ -21,16 +21,25 @@ renderer and keeps the part that matters for Minecraft players: the **CPM plugin
 preview and export `.cpmproject` archives with every CPM property, animation, description and extra
 file preserved.
 
-- **Fast I/O** — a 77-cube CPM project (256x256 skin, 5 animations) imports in **~2.7 ms** and exports in **~1.7 ms** (release build, median of 300 runs).
-- **Fast rendering** — ~0.6 ms to rebuild the scene mesh and ~0.1 ms of CPU render submission per frame; the editor sits at the display refresh rate (144 FPS on the test machine).
-- **Exact geometry** — cube vertices, face order, box-UV layout and UV rotation are ported from Blockbench's `three_custom.js` / `cube.js`, so textures land on the same faces as in Blockbench.
-- **No stubs** — every feature listed below works end to end; `todo!()`, `unimplemented!()`, `unwrap()` and `unsafe` do not appear in `src/`.
+- **Fast I/O** — the featured **`red - BASE`** project (133 cubes, 139 groups, 256x256 UV layout
+  over a 512x512 skin) imports in **~5.8 ms** and exports in **~2.9 ms**; smaller 77-cube CPM
+  projects load in **~2.7 ms** and export in **~1.7 ms** (release build, median of 300 runs).
+- **Fast rendering** — **~1.3 ms** to rebuild the scene mesh for `red - BASE` (1 596 faces,
+  3 192 triangles, 6 384 vertices across the opaque and translucent buffers) and **~0.1 ms** of CPU
+  render submission per frame; the editor sits at the display refresh rate (144 FPS on the test
+  machine).
+- **Exact geometry** — cube vertices, face order, box-UV layout and UV rotation are ported from
+  Blockbench's `three_custom.js` / `cube.js`, so textures land on the same faces as in Blockbench.
+- **No stubs** — every feature listed below works end to end; `todo!()`, `unimplemented!()`,
+  `unwrap()` and `unsafe` do not appear in `src/`.
 
 ## Screenshots
 
-| CPM animation preview | Project & CPM settings |
+All screenshots show the **`red - BASE`** CPM model (`tests/fixtures/red_base.cpmproject`).
+
+| Project & CPM settings | Textures, UV overlay and export |
 |---|---|
-| ![Animation preview](docs/screenshots/animation.png) | ![Project tab](docs/screenshots/project.png) |
+| ![Project tab](docs/screenshots/project.png) | ![Textures tab](docs/screenshots/textures.png) |
 
 ## Features
 
@@ -53,7 +62,8 @@ file preserved.
   texel RGBA readout, UV overlay for the selected cube with the active face highlighted.
 - **CPM animation preview** — list of animations from the project with duration/frames/loop/additive
   badges, play/pause/stop, speed, timeline scrubbing and live pose application (position, rotation,
-  scale, visibility and colour channels).
+  scale, visibility and colour channels). The `red - BASE` project ships without animations; the
+  preview is exercised by the `Claude_Teste1` / `Claude_Teste2` fixtures in the tests.
 - **Undo / redo** — 64-step snapshot history covering viewport and property edits, add/duplicate/delete,
   rename, visibility, texture edits and skin-type changes.
 - **File handling** — open/save `.cpmproject` and `.bbmodel`, export to either format from any
@@ -83,17 +93,19 @@ file preserved.
 
 ## Performance
 
-Measured on the development machine with `rustbench --bench <fixture> 300` (release profile):
+Measured on the development machine with `rustbench --bench <fixture> 300` (release profile,
+median of 300 import/export round trips; the featured row is stable across runs):
 
-| Fixture | Cubes / groups | UV / skin | Import median (avg) | Export median (avg) |
+| Fixture | Cubes / groups / anims | UV / skin | Import median (avg) | Export median (avg) |
 |---|---|---|---|---|
-| `Claude_Teste1.cpmproject` | 77 / 83, 5 animations | 128x128 over 256x256 | **2.710 ms** (2.761) | **1.716 ms** (1.809) |
-| `Claude_Teste2.cpmproject` | 102 / 108, 5 animations | 256x256 over 256x256 | **4.880 ms** (4.954) | **2.677 ms** (2.736) |
+| **`red_base.cpmproject`** (`red - BASE`, featured) | 133 / 139, 0 animations | 256x256 over 512x512 | **5.84 ms** (5.95) | **2.95 ms** (3.10) |
+| `Claude_Teste1.cpmproject` | 77 / 83, 5 animations | 128x128 over 256x256 | **2.73 ms** (2.78) | **1.68 ms** (1.75) |
+| `Claude_Teste2.cpmproject` | 102 / 108, 5 animations | 256x256 over 256x256 | **4.90–5.48 ms** | **2.70–3.09 ms** |
 
-In-editor frame budget (HUD in the screenshots, release build, sample 1):
-mesh rebuild **0.58–0.60 ms** (900 faces, 1 800 triangles, 3 600 vertices across the opaque and
-translucent buffers), CPU render submission **0.09–0.11 ms**, steady **144 FPS** (frame time
-6.57–6.92 ms, dominated by vsync).
+In-editor frame budget (HUD in the screenshots, release build, `red - BASE`):
+mesh rebuild **1.24–1.40 ms** (133 cubes, 1 596 faces, 3 192 triangles, 6 384 vertices across the
+opaque and translucent buffers), CPU render submission **0.09–0.22 ms**, steady **144 FPS**
+(frame time 6.75–7.22 ms, dominated by vsync). Debug build measures 67–72 FPS.
 
 Design choices behind those numbers:
 - textures are decoded once with the `image` crate and kept as RGBA; PNG re-encoding after pixel
@@ -112,6 +124,7 @@ DX12 / Metal capable GPU (wgpu).
 cargo build --release
 .\target\release\rustbench.exe                     # open the editor
 .\target\release\rustbench.exe model.cpmproject    # open a file directly
+.\target\release\rustbench.exe tests\fixtures\red_base.cpmproject   # featured model
 ```
 
 CLI commands:
@@ -136,6 +149,17 @@ rustbench --bench <file> [iterations]           time import/export round trips
 | `RUSTBENCH_ANIM=<index\|name>` / `RUSTBENCH_ANIM_TIME=<ms>` | preview a CPM animation at a given time |
 | `RUSTBENCH_SCREENSHOT=<png>` / `RUSTBENCH_SCREENSHOT_FRAMES=<n>` | save a screenshot and exit |
 
+The screenshots in `docs/screenshots/` were captured from `red - BASE.cpmproject` at 1440x900:
+
+```powershell
+$env:RUSTBENCH_OPEN   = "$HOME\Downloads\red - BASE.cpmproject"
+$env:RUSTBENCH_SELECT = "head"
+$env:RUSTBENCH_TAB    = "element"        # project | textures
+$env:RUSTBENCH_SCREENSHOT        = "docs\screenshots\editor.png"
+$env:RUSTBENCH_SCREENSHOT_FRAMES = "160"
+.\target\release\rustbench.exe
+```
+
 ## Architecture
 
 ```
@@ -153,9 +177,10 @@ src/
   the character faces -Z.
 - **Transforms** use Three.js `Euler` order `'XYZ'` (`Rx * Ry * Rz`) applied around each element's
   origin: `T(origin) * R * T(-origin)`, multiplied parent-to-child.
-- **Rendering**: offscreen `Rgba8Unorm` target + `Depth32Float`, opaque pass (alpha test),
-  blended pass with depth write off for translucent pixels, line pipeline for grid/outlines.
-  The mesh shader applies simple hemisphere + key lighting, glow full-bright and CPM recolor tint.
+- **Renderer**: wgpu 30 via eframe/egui 0.38; offscreen `Rgba8Unorm` target + `Depth32Float`,
+  opaque pass (alpha test), blended pass with depth write off for translucent pixels, line
+  pipeline for grid/outlines. The mesh shader applies simple hemisphere + key lighting, glow
+  full-bright and CPM recolor tint.
 - **CPM animations**: frame components are converted from CPM space to Blockbench space with the
   same rules as the plugin (`x`/`y` negated, non-additive frames subtract the part rest pose) and
   linearly interpolated between frames.
@@ -166,17 +191,25 @@ src/
 cargo test
 ```
 
-- `tests/cpm_roundtrip.rs` (4 tests) — CPM round trip and idempotence for both real fixtures
-  (`Claude_Teste1`, `Claude_Teste2`), CPM -> bbmodel -> CPM round trip, exported zip layout/schema,
-  fresh starter rig geometry against the plugin's `ProjectGenerator`.
+18 tests, all passing:
+
+- `tests/cpm_roundtrip.rs` (5 tests) — CPM round trip and idempotence for the three real fixtures
+  (`red - BASE`, `Claude_Teste1`, `Claude_Teste2`); a dedicated `red_base` test asserting 133
+  cubes, 139 groups, 6 root parts, 512x512 skin, 60 box-UV / 73 per-face cubes (21 explicit
+  `faceUV` + 52 zero-thickness cubes forced by the importer), 33 mirrored cubes and the CPM
+  project flags; CPM -> bbmodel -> CPM round trip; exported zip layout/schema; fresh starter rig
+  geometry against the plugin's `ProjectGenerator`.
 - `tests/render_scene.rs` (13 tests) — rig mesh bounds, head geometry regression, Euler order,
   pivot rotation, parent transform multiplication, group rotation in the mesh, Blockbench box-UV
   layout and 90-degree UV rotation, ray picking, hidden cubes, selection outline/grid line counts,
   camera projection round trip, additive animation sign mapping, interpolation and visibility.
 
-The fixtures are real CPM projects; the oracle for conversions is the CPM plugin's Java source
-(`BlockbenchImport`, `BlockbenchExport`, `CPMCodec`, `ProjectGenerator`, `FaceUV`, `RootGroups`),
-with the relevant tables ported to `src/model/parts.rs` and `src/io/cpm.rs`.
+The fixtures are real CPM projects: `red_base.cpmproject` is the `red - BASE.cpmproject` model
+(133 cubes, 139 groups) used in every screenshot; `Claude_Teste1` and `Claude_Teste2` bring 5 CPM
+animations each and CPM effects (glow, recolor, extrude, copyTransform, itemRenderer). The oracle
+for conversions is the CPM plugin's Java source (`BlockbenchImport`, `BlockbenchExport`,
+`CPMCodec`, `ProjectGenerator`, `FaceUV`, `RootGroups`), with the relevant tables ported to
+`src/model/parts.rs` and `src/io/cpm.rs`.
 
 ## Known limitations
 
@@ -188,6 +221,9 @@ with the relevant tables ported to `src/model/parts.rs` and `src/io/cpm.rs`.
   the normal.
 - **Animation interpolation**: preview interpolates linearly between frames; CPM's per-frame
   interpolator curves (ease in/out, bezier) are not evaluated.
+- **Mirror flag on forced per-face cubes**: when a box-UV cube has a zero/sub-pixel dimension,
+  CPM's `mirror` is baked into its UV rects on import and exported as per-face UVs (same as the
+  plugin); the boolean flag itself is only stored for box-UV cubes.
 - **Blockbench parity of the UI**: panel layout mirrors Blockbench (outliner left, viewport centre,
   properties right, UV/texture bottom), not pixel-for-pixel.
 - **Gate scripts**: `verify_gate.py` / `leaf_order.py` from the porting workflow could not be run
