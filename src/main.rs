@@ -143,13 +143,24 @@ fn cmd_bench(path: &PathBuf, iters: usize) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn load_icon() -> anyhow::Result<eframe::egui::IconData> {
+    let image = image::load_from_memory(include_bytes!("../assets/icon.png"))?.into_rgba8();
+    let (width, height) = image.dimensions();
+    Ok(eframe::egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    })
+}
+
 fn run_gui(initial: Option<PathBuf>) -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1024.0, 640.0])
             .with_title("Rustbench")
-            .with_app_id("rustbench"),
+            .with_app_id("rustbench")
+            .with_icon(load_icon()?),
         ..Default::default()
     };
     eframe::run_native(

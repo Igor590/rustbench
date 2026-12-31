@@ -16,7 +16,7 @@
 ## Why
 
 Blockbench is an Electron app: a Chromium renderer, a JavaScript editor and a plugin runtime for
-every workflow. Rustbench rebuilds the editor as a single native executable (~18.5 MB) with a wgpu
+every workflow. Rustbench rebuilds the editor as a single native executable (~18.7 MB) with a wgpu
 renderer and keeps the part that matters for Minecraft players: the **CPM plugin** — import, edit,
 preview and export `.cpmproject` archives with every CPM property, animation, description and extra
 file preserved — inside a UI that follows Blockbench's layout, palette and iconography.
@@ -223,7 +223,7 @@ median of 300 import/export round trips):
 In-editor frame budget (release build, `red - BASE`, HUD enabled from Settings):
 mesh rebuild **1.24–1.40 ms** (133 cubes, 1 596 faces, 3 192 triangles, 6 384 vertices across the
 opaque and translucent buffers), CPU render submission **0.09–0.22 ms**, steady **144 FPS**
-(frame time 6.75–7.22 ms, dominated by vsync). Release executable: **18.5 MB** (17.7 MiB).
+(frame time 6.75–7.22 ms, dominated by vsync). Release executable: **18.7 MB** (17.9 MiB).
 Debug build measures 67–72 FPS.
 
 Design choices behind those numbers:

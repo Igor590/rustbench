@@ -2,7 +2,7 @@
 
 ## Summary
 Native Rust rebuild of Blockbench 5.2.4 focused on the CPM (Customizable Player Models) workflow
-and on performance, with a Blockbench-style interface. Single ~18.5 MB release executable with an
+and on performance, with a Blockbench-style interface. Single ~18.7 MB release executable with an
 egui + wgpu editor, full `.cpmproject` / `.bbmodel` codecs, CPM animation **preview and editing**
 (animation list, keyframe list, timeline dock, bone/keyframe inspector, all seven CPM
 interpolators), CPM extrude slab rendering, six mesh/image exporters (OBJ + MTL + PNG, binary STL,
@@ -152,8 +152,8 @@ The old top-level `docs/screenshots/*.png` captures were replaced by `docs/scree
 21 366 bytes PNG), 6 root parts, 14 CPM animations, 1 extra file, 0 warnings, load 7.9 ms.
 
 Editor frame (release, `red - BASE`): mesh rebuild 1.24–1.40 ms, CPU render submission
-0.09–0.22 ms, steady 144 FPS / 6.75–7.22 ms frame time. Release binary **18,526,720 bytes**
-(17.7 MiB).
+0.09–0.22 ms, steady 144 FPS / 6.75–7.22 ms frame time. Release binary **18,737,664 bytes**
+(17.9 MiB).
 
 ## Known gaps (not done and why)
 - **Generic JavaScript plugin runtime** — not feasible in a native Rust rebuild without embedding
