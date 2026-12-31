@@ -179,8 +179,8 @@ fn status_bar(app: &mut RustbenchApp, ui: &mut Ui) {
 
     // Center: mode-specific modifier hints drawn as key chips.
     let hints: &[(&str, &str)] = match app.mode {
-        EditorMode::Edit => &[("Ctrl", "Select multiple"), ("Shift", "Select range"), ("Alt", "Drag to duplicate")],
-        EditorMode::Paint => &[("Shift", "Draw line"), ("Alt", "Color Picker"), ("Ctrl", "Pick color")],
+        EditorMode::Edit => &[("Drag", "Gizmo move / resize / rotate"), ("Alt", "Resize both sides"), ("Ctrl", "Select multiple")],
+        EditorMode::Paint => &[("Drag", "Paint on model"), ("Shift", "Draw line"), ("Alt", "Color Picker")],
         EditorMode::Animate => &[("Space", "Play / Pause"), ("K", "Add keyframe"), ("F", "Focus")],
     };
     let mut hx = rect.center().x - 190.0;

@@ -460,6 +460,67 @@ fn push_extruded_slab(
     );
 }
 
+/// Local-space corner positions of the six cube faces in `FACE_ORDER` slot
+/// order (east, west, up, down, south, north), matching Blockbench `setShape()`.
+/// Includes the cube inflate and the degenerate-size epsilon used by the mesh.
+fn cube_face_positions(cube: &Cube) -> [[[f32; 3]; 4]; 6] {
+    let [fx, fy, fz] = cube.from;
+    let [tx, ty, tz] = cube.to;
+    let center = [(fx + tx) * 0.5, (fy + ty) * 0.5, (fz + tz) * 0.5];
+    let half = [(tx - fx) * 0.5, (ty - fy) * 0.5, (tz - fz) * 0.5];
+    let inf = cube.inflate;
+    let mut lf = [0.0f32; 3];
+    let mut lt = [0.0f32; 3];
+    for i in 0..3 {
+        let a = center[i] - (half[i] + inf);
+        let mut b = center[i] + (half[i] + inf);
+        if (b - a).abs() < 1e-7 {
+            b += 0.001;
+        }
+        // Geometry stays in absolute model space; `world` already rotates
+        // around the cube origin via `T(origin) * R * T(-origin)`.
+        lf[i] = a;
+        lt[i] = b;
+    }
+    let (x0, y0, z0) = (lf[0], lf[1], lf[2]);
+    let (x1, y1, z1) = (lt[0], lt[1], lt[2]);
+    [
+        // east
+        [[x1, y1, z1], [x1, y1, z0], [x1, y0, z1], [x1, y0, z0]],
+        // west
+        [[x0, y1, z0], [x0, y1, z1], [x0, y0, z0], [x0, y0, z1]],
+        // up
+        [[x0, y1, z0], [x1, y1, z0], [x0, y1, z1], [x1, y1, z1]],
+        // down
+        [[x0, y0, z1], [x1, y0, z1], [x0, y0, z0], [x1, y0, z0]],
+        // south
+        [[x0, y1, z1], [x1, y1, z1], [x0, y0, z1], [x1, y0, z1]],
+        // north
+        [[x1, y1, z0], [x0, y1, z0], [x1, y0, z0], [x0, y0, z0]],
+    ]
+}
+
+/// Normalized UV corners of one face, with the face's 90-degree rotation steps
+/// applied the same way as the mesh builder (and Blockbench's cube UV layout).
+fn face_uv_corners(rect: [f32; 4], rotation: i32, pw: f32, ph: f32) -> [[f32; 2]; 4] {
+    let mut arr = [
+        [rect[0] / pw, rect[1] / ph],
+        [rect[2] / pw, rect[1] / ph],
+        [rect[0] / pw, rect[3] / ph],
+        [rect[2] / pw, rect[3] / ph],
+    ];
+    let mut rot = rotation.rem_euclid(360);
+    while rot >= 90 {
+        let a = arr[0];
+        arr[0] = arr[2];
+        arr[2] = arr[3];
+        arr[3] = arr[1];
+        arr[1] = a;
+        rot -= 90;
+    }
+    arr
+}
+
 /// Appends the six faces of a cube (already positioned in local space around
 /// its origin) into `acc`.
 #[allow(clippy::too_many_arguments)]
@@ -490,22 +551,7 @@ fn push_cube_geometry(
     }
     let (x0, y0, z0) = (lf[0], lf[1], lf[2]);
     let (x1, y1, z1) = (lt[0], lt[1], lt[2]);
-
-    // Vertex positions per face in Canvas.face_order, matching setShape().
-    let positions: [[[f32; 3]; 4]; 6] = [
-        // east
-        [[x1, y1, z1], [x1, y1, z0], [x1, y0, z1], [x1, y0, z0]],
-        // west
-        [[x0, y1, z0], [x0, y1, z1], [x0, y0, z0], [x0, y0, z1]],
-        // up
-        [[x0, y1, z0], [x1, y1, z0], [x0, y1, z1], [x1, y1, z1]],
-        // down
-        [[x0, y0, z1], [x1, y0, z1], [x0, y0, z0], [x1, y0, z0]],
-        // south
-        [[x0, y1, z1], [x1, y1, z1], [x0, y0, z1], [x1, y0, z1]],
-        // north
-        [[x1, y1, z0], [x0, y1, z0], [x1, y0, z0], [x0, y0, z0]],
-    ];
+    let positions = cube_face_positions(cube);
 
     let uvs = cube.effective_uvs();
     let color_cube = cube.is_color_cube();
@@ -566,22 +612,7 @@ fn push_cube_geometry(
         let bind = tex_id.filter(|id| uv_sizes.project.texture(id).is_some());
         acc.set_texture(bind);
         let (pw, ph) = uv_sizes.size_for(bind);
-        let rect = uvs[*face_idx];
-        let mut arr = [
-            [rect[0] / pw, rect[1] / ph],
-            [rect[2] / pw, rect[1] / ph],
-            [rect[0] / pw, rect[3] / ph],
-            [rect[2] / pw, rect[3] / ph],
-        ];
-        let mut rot = face.rotation.rem_euclid(360);
-        while rot >= 90 {
-            let a = arr[0];
-            arr[0] = arr[2];
-            arr[2] = arr[3];
-            arr[3] = arr[1];
-            arr[1] = a;
-            rot -= 90;
-        }
+        let arr = face_uv_corners(uvs[*face_idx], face.rotation, pw, ph);
         let normal_local = Vec3::from_array(crate::model::FACE_NORMALS[*face_idx]);
         let n = (rot_part * normal_local).normalize_or_zero();
         let mut verts = [Vertex { pos: [0.0; 3], normal: [0.0; 3], uv: [0.0; 2], color: [1.0; 4], flags }; 4];
@@ -861,6 +892,89 @@ pub fn pick_target(project: &Project, anim: Option<&AnimOverrides>, ray_origin: 
         }
     }
     Some(Node::Cube(cube_id))
+}
+
+/// Exact surface hit used by Paint mode: the cube, face, texture and the
+/// texture pixel under the ray (nearest triangle hit across all textured faces).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurfaceHit {
+    pub cube: String,
+    pub face: usize,
+    pub texture: String,
+    pub texel: (i32, i32),
+}
+
+/// Möller–Trumbore ray/triangle intersection. Returns `(t, u, v)` where `u`
+/// and `v` are the barycentric weights of `b` and `c`.
+fn ray_triangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f32, f32, f32)> {
+    let e1 = b - a;
+    let e2 = c - a;
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let tvec = origin - a;
+    let bu = tvec.dot(p) * inv;
+    if !(-1e-5..=1.0 + 1e-5).contains(&bu) {
+        return None;
+    }
+    let q = tvec.cross(e1);
+    let bv = dir.dot(q) * inv;
+    if bv < -1e-5 || bu + bv > 1.0 + 1e-5 {
+        return None;
+    }
+    let t = e2.dot(q) * inv;
+    if t <= 1e-5 {
+        return None;
+    }
+    Some((t, bu, bv))
+}
+
+/// Casts a ray against the actual textured triangles of every visible cube and
+/// returns the nearest surface hit with its texture pixel. Used to paint
+/// directly on the 3D model (Blockbench Paint mode).
+pub fn pick_surface(project: &Project, anim: Option<&AnimOverrides>, ray_origin: Vec3, ray_dir: Vec3) -> Option<SurfaceHit> {
+    let uv_sizes = UvSizes { project };
+    let mut best: Option<(SurfaceHit, f32)> = None;
+    for cube in &project.cubes {
+        let node = Node::Cube(cube.uuid.clone());
+        if !node_visible(project, &node, anim) {
+            continue;
+        }
+        let world = node_world(project, &node, anim);
+        let positions = cube_face_positions(cube);
+        let uvs = cube.effective_uvs();
+        for (slot, &face_idx) in FACE_ORDER.iter().enumerate() {
+            let face = &cube.faces[face_idx];
+            if !face.enabled {
+                continue;
+            }
+            let Some(tex_id) = face.texture.as_deref() else { continue };
+            let Some(tex) = uv_sizes.project.texture(tex_id) else { continue };
+            let (pw, ph) = uv_sizes.size_for(Some(tex_id));
+            let arr = face_uv_corners(uvs[face_idx], face.rotation, pw, ph);
+            let pts: [Vec3; 4] = std::array::from_fn(|k| world.transform_point3(Vec3::from_array(positions[slot][k])));
+            for (ia, ib, ic) in [(0usize, 2usize, 1usize), (2usize, 3usize, 1usize)] {
+                if let Some((t, bu, bv)) = ray_triangle(ray_origin, ray_dir, pts[ia], pts[ib], pts[ic]) {
+                    if best.as_ref().map(|(_, bt)| t < *bt).unwrap_or(true) {
+                        let bw = 1.0 - bu - bv;
+                        let uv = [arr[ia][0] * bw + arr[ib][0] * bu + arr[ic][0] * bv, arr[ia][1] * bw + arr[ib][1] * bu + arr[ic][1] * bv];
+                        let tw = tex.width.max(1) as f32;
+                        let th = tex.height.max(1) as f32;
+                        let px = (uv[0] * tw).floor().clamp(0.0, tw - 1.0) as i32;
+                        let py = (uv[1] * th).floor().clamp(0.0, th - 1.0) as i32;
+                        best = Some((
+                            SurfaceHit { cube: cube.uuid.clone(), face: face_idx, texture: tex.uuid.clone(), texel: (px, py) },
+                            t,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(hit, _)| hit)
 }
 
 /// Convenience: all cube uuids inside a group (recursively).

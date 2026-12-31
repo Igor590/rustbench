@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use eframe::egui;
 use eframe::egui_wgpu;
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 
 use crate::anim::{ChannelValues, InterpKind, sample_channel};
 use crate::io;
@@ -126,6 +126,13 @@ pub struct UiState {
     /// Snapshot of the project taken when the current interaction started.
     pub edit_base: Option<Project>,
     pub last_paint_px: Option<(i32, i32)>,
+    /// Last painted texture pixel when painting directly on the 3D model.
+    pub last_world_paint: Option<(usize, i32, i32)>,
+    /// Resize texture dialog state.
+    pub show_resize_texture: bool,
+    pub resize_texture_w: u32,
+    pub resize_texture_h: u32,
+    pub resize_texture_scale: bool,
     // ---- Blockbench-like editor state ------------------------------------
     pub left_split: f32,
     pub right_split: f32,
@@ -181,6 +188,11 @@ impl Default for UiState {
             selected_face: 0,
             edit_base: None,
             last_paint_px: None,
+            last_world_paint: None,
+            show_resize_texture: false,
+            resize_texture_w: 64,
+            resize_texture_h: 64,
+            resize_texture_scale: true,
             left_split: 0.50,
             right_split: 0.46,
             left_top_collapsed: false,
@@ -195,7 +207,7 @@ impl Default for UiState {
             replace_text: String::new(),
             selected_keyframe: None,
             locked: HashSet::new(),
-            tex_brush: 1,
+            tex_brush: 4,
             tex_alpha: 1.0,
             tex_show_grid: false,
             tex_show_uv: true,
@@ -210,6 +222,57 @@ impl Default for UiState {
     }
 }
 
+/// Snapshot of one element taken when a gizmo drag starts, so every frame can
+/// be computed from the original values without accumulating error.
+#[derive(Clone)]
+struct GizmoBaseNode {
+    node: Node,
+    cube: Option<Cube>,
+    group: Option<Group>,
+    parent_rot: Mat4,
+    parent_rot_inv: Mat4,
+}
+
+/// Active viewport gizmo drag (Move / Resize / Rotate on one axis or plane).
+pub struct GizmoDrag {
+    pub tool: EditTool,
+    /// 0 = X, 1 = Y, 2 = Z, 3 = center handle (free move on the camera plane).
+    pub axis: usize,
+    /// Last applied value: world units for Move/Resize (free move uses the
+    /// vector length) or degrees for Rotate.
+    pub value: f32,
+    plane_point: Vec3,
+    plane_normal: Vec3,
+    start_hit: Vec3,
+    pivot: Vec3,
+    axis_world: Vec3,
+    angle_start: f32,
+    angle_u: Vec3,
+    angle_v: Vec3,
+    bidirectional: bool,
+    free_vec: Vec3,
+    base: Vec<GizmoBaseNode>,
+    undo_done: bool,
+}
+
+impl GizmoDrag {
+    pub fn label(&self) -> String {
+        let axis = ["X", "Y", "Z"];
+        match self.tool {
+            EditTool::Move => {
+                if self.axis >= 3 {
+                    format!("Move {:+.2}, {:+.2}, {:+.2}", self.free_vec.x, self.free_vec.y, self.free_vec.z)
+                } else {
+                    format!("Move {} {:+.2}", axis[self.axis.min(2)], self.value)
+                }
+            }
+            EditTool::Resize => format!("Size {} {:+.2}{}", axis[self.axis.min(2)], self.value, if self.bidirectional { " (both sides)" } else { "" }),
+            EditTool::Rotate => format!("Rotate {} {:+.0} deg", axis[self.axis.min(2)], self.value),
+            _ => String::new(),
+        }
+    }
+}
+
 pub struct RustbenchApp {
     pub project: Project,
     pub path: Option<PathBuf>,
@@ -220,6 +283,10 @@ pub struct RustbenchApp {
     pub hovered: Option<Node>,
     pub mode: EditorMode,
     pub edit_tool: EditTool,
+    /// Gizmo axis currently under the pointer (0..2, 3 = center handle).
+    pub gizmo_hover: Option<usize>,
+    /// Active gizmo drag, if any.
+    pub gizmo_drag: Option<GizmoDrag>,
     pub clipboard: Option<(Project, Vec<Node>)>,
     pub camera: OrbitCamera,
     pub show_grid: bool,
@@ -263,6 +330,8 @@ impl RustbenchApp {
             hovered: None,
             mode: EditorMode::Edit,
             edit_tool: EditTool::Move,
+            gizmo_hover: None,
+            gizmo_drag: None,
             clipboard: None,
             camera: OrbitCamera::default(),
             show_grid: true,
@@ -1935,6 +2004,196 @@ impl RustbenchApp {
         changed
     }
 
+    /// Opens the Resize Texture dialog for the currently selected texture.
+    pub fn open_resize_texture_dialog(&mut self) {
+        let Some(ti) = self.selected_texture_index() else {
+            self.toast("No texture selected");
+            return;
+        };
+        let Some(t) = self.project.textures.get(ti) else { return };
+        self.ui.resize_texture_w = t.width;
+        self.ui.resize_texture_h = t.height;
+        self.ui.resize_texture_scale = true;
+        self.ui.show_resize_texture = true;
+    }
+
+    /// Resizes a texture, matching Blockbench's Resize Texture dialog.
+    /// `scale = true` rescales the pixels (nearest neighbour) into the new
+    /// dimensions while UV data stays untouched, so the model keeps its look
+    /// with more pixels to paint on. `scale = false` only changes the canvas:
+    /// existing pixels stay in the top-left corner, new area is transparent.
+    pub fn resize_texture(&mut self, ti: usize, new_w: u32, new_h: u32, scale: bool) -> bool {
+        const MAX_DIM: u32 = 4096;
+        if new_w == 0 || new_h == 0 || new_w > MAX_DIM || new_h > MAX_DIM {
+            self.ui.error = Some(format!("Texture size must be between 1 and {MAX_DIM} px."));
+            return false;
+        }
+        let Some(old) = self.project.textures.get(ti).cloned() else { return false };
+        let (ow, oh) = (old.width, old.height);
+        if (new_w, new_h) == (ow, oh) {
+            self.toast("Texture size unchanged");
+            return false;
+        }
+        if ow == 0 || oh == 0 || old.rgba.len() != (ow as usize) * (oh as usize) * 4 {
+            self.ui.error = Some("Texture pixel data is inconsistent; cannot resize.".into());
+            return false;
+        }
+        let mut out = vec![0u8; (new_w as usize) * (new_h as usize) * 4];
+        if scale {
+            // Nearest-neighbour resample keeps pixel-art crisp.
+            for y in 0..new_h {
+                let sy = ((y as u64 * oh as u64) / new_h as u64).min(oh as u64 - 1) as u32;
+                for x in 0..new_w {
+                    let sx = ((x as u64 * ow as u64) / new_w as u64).min(ow as u64 - 1) as u32;
+                    let src = ((sy * ow + sx) * 4) as usize;
+                    let dst = ((y * new_w + x) * 4) as usize;
+                    out[dst..dst + 4].copy_from_slice(&old.rgba[src..src + 4]);
+                }
+            }
+        } else {
+            let cw = ow.min(new_w);
+            let ch = oh.min(new_h);
+            for y in 0..ch {
+                let src = ((y * ow) * 4) as usize;
+                let dst = ((y * new_w) * 4) as usize;
+                let n = (cw * 4) as usize;
+                out[dst..dst + n].copy_from_slice(&old.rgba[src..src + n]);
+            }
+        }
+        self.push_undo();
+        if let Some(t) = self.project.textures.get_mut(ti) {
+            t.width = new_w;
+            t.height = new_h;
+            t.rgba = out;
+            t.dirty = true;
+        }
+        self.texture_rev += 1;
+        self.mark_dirty();
+        self.toast(if scale {
+            format!("Scaled texture pixels to {new_w} x {new_h} (UVs unchanged)")
+        } else {
+            format!("Resized texture canvas to {new_w} x {new_h}")
+        });
+        true
+    }
+
+    fn paint_color_rgba(&self) -> [u8; 4] {
+        let c = self.ui.tex_color;
+        [
+            (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (self.ui.tex_alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        ]
+    }
+
+    fn stamp_texture(&mut self, ti: usize, x: i32, y: i32, color: [u8; 4]) {
+        let brush = self.ui.tex_brush.max(1);
+        self.paint_brush(ti, x, y, color, brush);
+        if self.ui.tex_mirror {
+            if let Some(t) = self.project.textures.get(ti) {
+                let tw = t.width as i32;
+                if tw > 0 {
+                    let mx = (tw - 1 - x).clamp(0, tw - 1);
+                    self.paint_brush(ti, mx, y, color, brush);
+                }
+            }
+        }
+    }
+
+    /// Paints (or picks / fills / erases) directly on the 3D model under a
+    /// viewport pointer position, using the active Paint tool and brush.
+    /// Returns true when a textured face was hit and the tool did something.
+    pub fn paint_model_at(&mut self, pos: egui::Pos2, rect: egui::Rect) -> bool {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return false;
+        }
+        let tool = self.ui.tex_tool;
+        if tool == PaintTool::None {
+            return false;
+        }
+        let (o, d) = self.viewport_ray(pos, rect);
+        let anim = if self.anim_overrides.is_empty() { None } else { Some(&self.anim_overrides) };
+        let Some(hit) = crate::render::scene::pick_surface(&self.project, anim, o, d) else {
+            self.ui.last_world_paint = None;
+            return false;
+        };
+        let Some(ti) = self.project.texture_index(&hit.texture) else {
+            self.ui.last_world_paint = None;
+            return false;
+        };
+        let (x, y) = hit.texel;
+        self.ui.selected_texture = Some(hit.texture.clone());
+        self.ui.selected_face = hit.face;
+        match tool {
+            PaintTool::None => false,
+            PaintTool::Pick => {
+                if let Some(t) = self.project.textures.get(ti) {
+                    let off = ((y as u32 * t.width + x as u32) * 4) as usize;
+                    if off + 4 <= t.rgba.len() && x >= 0 && y >= 0 && (x as u32) < t.width && (y as u32) < t.height {
+                        self.ui.tex_color = [
+                            t.rgba[off] as f32 / 255.0,
+                            t.rgba[off + 1] as f32 / 255.0,
+                            t.rgba[off + 2] as f32 / 255.0,
+                        ];
+                        self.ui.last_world_paint = None;
+                        return true;
+                    }
+                }
+                false
+            }
+            PaintTool::Fill => {
+                if self.ui.last_world_paint == Some((ti, x, y)) {
+                    return true;
+                }
+                self.push_undo();
+                let color = self.paint_color_rgba();
+                let filled = self.flood_fill_pixel(ti, x, y, color);
+                if filled && self.ui.tex_mirror {
+                    if let Some(tw) = self.project.textures.get(ti).map(|t| t.width as i32) {
+                        if tw > 0 {
+                            let mx = (tw - 1 - x).clamp(0, tw - 1);
+                            self.flood_fill_pixel(ti, mx, y, color);
+                        }
+                    }
+                }
+                if !filled {
+                    self.undo_stack.pop();
+                    return false;
+                }
+                self.ui.last_world_paint = Some((ti, x, y));
+                self.texture_rev += 1;
+                self.mark_dirty();
+                true
+            }
+            PaintTool::Paint | PaintTool::Erase => {
+                if let Some((lti, _, _)) = self.ui.last_world_paint {
+                    if lti != ti {
+                        self.ui.last_world_paint = None;
+                    }
+                }
+                // Holding the button on the same texel must not redo work or
+                // bump revisions every frame.
+                if self.ui.last_world_paint == Some((ti, x, y)) {
+                    return true;
+                }
+                let color = if tool == PaintTool::Erase { [0, 0, 0, 0] } else { self.paint_color_rgba() };
+                if let Some((_, lx, ly)) = self.ui.last_world_paint {
+                    for (px, py) in crate::ui::texture_editor::line_pixels((lx, ly), (x, y)).into_iter().skip(1) {
+                        self.stamp_texture(ti, px, py, color);
+                    }
+                } else {
+                    self.push_undo();
+                    self.stamp_texture(ti, x, y, color);
+                }
+                self.ui.last_world_paint = Some((ti, x, y));
+                self.texture_rev += 1;
+                self.mark_dirty();
+                true
+            }
+        }
+    }
+
     pub fn refresh_egui_textures(&mut self, ctx: &egui::Context) {
         for t in &self.project.textures {
             let need = match self.ui.egui_textures.get(&t.uuid) {
@@ -2363,6 +2622,247 @@ impl RustbenchApp {
         Some(tex_id)
     }
 
+    /// Pivot (world position + parent rotation basis) of the primary selection.
+    pub fn selection_pivot(&self) -> Option<(Vec3, Mat4)> {
+        let node = self.selection.as_ref()?;
+        let anim = if self.anim_overrides.is_empty() { None } else { Some(&self.anim_overrides) };
+        let world = node_world(&self.project, node, anim);
+        let local_origin = match node {
+            Node::Cube(id) => Vec3::from_array(self.project.cube(id)?.origin),
+            Node::Group(id) => Vec3::from_array(self.project.group(id)?.origin),
+        };
+        let pivot_world = world.transform_point3(local_origin);
+        let parent_basis = match self.project.parent_of(node) {
+            Some(pid) => {
+                let pw = node_world(&self.project, &Node::Group(pid), anim);
+                Mat4::from_mat3(glam::Mat3::from_mat4(pw))
+            }
+            None => Mat4::IDENTITY,
+        };
+        Some((pivot_world, parent_basis))
+    }
+
+    /// Ray from the camera eye through a viewport-local pointer position.
+    pub fn viewport_ray(&self, pos: egui::Pos2, rect: egui::Rect) -> (Vec3, Vec3) {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return (Vec3::ZERO, Vec3::NEG_Z);
+        }
+        let nx = (pos.x - rect.left()) / rect.width() * 2.0 - 1.0;
+        let ny = 1.0 - (pos.y - rect.top()) / rect.height() * 2.0;
+        let aspect = rect.width() / rect.height();
+        self.camera.ray_ndc(nx, ny, aspect)
+    }
+
+    fn anim_opt(&self) -> Option<&AnimOverrides> {
+        if self.anim_overrides.is_empty() { None } else { Some(&self.anim_overrides) }
+    }
+
+    fn gizmo_parent_rot(&self, node: &Node) -> Mat4 {
+        match self.project.parent_of(node) {
+            Some(pid) => {
+                let pw = node_world(&self.project, &Node::Group(pid), self.anim_opt());
+                Mat4::from_mat3(glam::Mat3::from_mat4(pw))
+            }
+            None => Mat4::IDENTITY,
+        }
+    }
+
+    fn gizmo_base_node(&self, node: Node) -> Option<GizmoBaseNode> {
+        if self.ui.locked.contains(node_id(&node)) {
+            return None;
+        }
+        let parent_rot = self.gizmo_parent_rot(&node);
+        let (cube, group) = match &node {
+            Node::Cube(id) => (Some(self.project.cube(id)?.clone()), None),
+            Node::Group(id) => (None, Some(self.project.group(id)?.clone())),
+        };
+        Some(GizmoBaseNode { node, cube, group, parent_rot, parent_rot_inv: parent_rot.inverse() })
+    }
+
+    /// Starts an interactive gizmo drag for the Edit tool on `axis`
+    /// (0..2 = X/Y/Z, 3 = center handle). `bidirectional` makes Resize grow
+    /// both sides around the base bounds (Alt).
+    pub fn begin_gizmo_drag(&mut self, tool: EditTool, axis: usize, pointer: egui::Pos2, rect: egui::Rect, bidirectional: bool) -> bool {
+        if self.mode != EditorMode::Edit || self.gizmo_drag.is_some() {
+            return false;
+        }
+        if !matches!(tool, EditTool::Move | EditTool::Resize | EditTool::Rotate) {
+            return false;
+        }
+        if tool != EditTool::Move && axis > 2 {
+            return false;
+        }
+        let Some((pivot, parent_basis)) = self.selection_pivot() else { return false };
+        let eye = self.camera.eye();
+        let view = (pivot - eye).normalize_or_zero();
+        if view == Vec3::ZERO {
+            return false;
+        }
+        let unit = match axis {
+            0 => Vec3::X,
+            1 => Vec3::Y,
+            2 => Vec3::Z,
+            _ => Vec3::ZERO,
+        };
+        // Collect the elements affected by this drag.
+        let mut base: Vec<GizmoBaseNode> = Vec::new();
+        if tool == EditTool::Resize {
+            for cid in self.selected_cube_ids() {
+                if let Some(b) = self.gizmo_base_node(Node::Cube(cid)) {
+                    base.push(b);
+                }
+            }
+        } else {
+            for node in self.top_level_selection() {
+                if let Some(b) = self.gizmo_base_node(node) {
+                    base.push(b);
+                }
+            }
+        }
+        if base.is_empty() {
+            self.toast("Selection is locked");
+            return false;
+        }
+        let axis_world = if tool == EditTool::Resize {
+            parent_basis.transform_vector3(unit).normalize_or_zero()
+        } else if axis >= 3 {
+            Vec3::ZERO
+        } else if self.ui.gizmo_world {
+            unit
+        } else {
+            parent_basis.transform_vector3(unit).normalize_or_zero()
+        };
+        let (o, d) = self.viewport_ray(pointer, rect);
+        let (plane_point, plane_normal) = if axis >= 3 {
+            (pivot, view)
+        } else if tool == EditTool::Rotate {
+            if axis_world == Vec3::ZERO {
+                return false;
+            }
+            (pivot, axis_world)
+        } else {
+            if axis_world == Vec3::ZERO {
+                return false;
+            }
+            // Plane containing the axis that faces the camera as much as possible.
+            let n = view - axis_world * view.dot(axis_world);
+            if n.length() < 0.05 {
+                return false;
+            }
+            (pivot, n.normalize())
+        };
+        let Some(start_hit) = ray_plane(o, d, plane_point, plane_normal) else { return false };
+        let (angle_u, angle_v, angle_start) = if tool == EditTool::Rotate {
+            let helper = if axis_world.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+            let u = axis_world.cross(helper).normalize_or_zero();
+            let v = axis_world.cross(u);
+            let dv = start_hit - pivot;
+            (u, v, dv.dot(v).atan2(dv.dot(u)))
+        } else {
+            (Vec3::X, Vec3::Y, 0.0)
+        };
+        self.gizmo_drag = Some(GizmoDrag {
+            tool,
+            axis,
+            value: 0.0,
+            plane_point,
+            plane_normal,
+            start_hit,
+            pivot,
+            axis_world,
+            angle_start,
+            angle_u,
+            angle_v,
+            bidirectional: bidirectional && tool == EditTool::Resize,
+            free_vec: Vec3::ZERO,
+            base,
+            undo_done: false,
+        });
+        true
+    }
+
+    /// Updates the active gizmo drag from the pointer position (viewport-local).
+    /// `fine` disables the 15 degree rotation snap.
+    pub fn update_gizmo_drag(&mut self, pointer: egui::Pos2, fine: bool) {
+        let Some(mut drag) = self.gizmo_drag.take() else { return };
+        let Some(rect) = self.viewport_rect else {
+            self.gizmo_drag = Some(drag);
+            return;
+        };
+        let (o, d) = self.viewport_ray(pointer, rect);
+        let mut changed = false;
+        match drag.tool {
+            EditTool::Move if drag.axis >= 3 => {
+                if let Some(p) = ray_plane(o, d, drag.plane_point, drag.plane_normal) {
+                    let vec = p - drag.start_hit;
+                    if vec != drag.free_vec {
+                        drag.free_vec = vec;
+                        drag.value = vec.length();
+                        changed = true;
+                    }
+                }
+            }
+            EditTool::Move | EditTool::Resize => {
+                if let Some(p) = ray_plane(o, d, drag.plane_point, drag.plane_normal) {
+                    let mut delta = (p - drag.start_hit).dot(drag.axis_world);
+                    if !delta.is_finite() {
+                        delta = 0.0;
+                    }
+                    delta = clean_float(delta);
+                    if (delta - drag.value).abs() > 1e-6 {
+                        drag.value = delta;
+                        changed = true;
+                    }
+                }
+            }
+            EditTool::Rotate => {
+                if let Some(p) = ray_plane(o, d, drag.pivot, drag.plane_normal) {
+                    let dv = p - drag.pivot;
+                    if dv.length_squared() > 1e-8 {
+                        let ang = dv.dot(drag.angle_v).atan2(dv.dot(drag.angle_u));
+                        let mut deg = (ang - drag.angle_start).to_degrees();
+                        deg = ((deg + 180.0).rem_euclid(360.0)) - 180.0;
+                        let snap = if fine { 1.0 } else { 15.0 };
+                        let snapped = (deg / snap).round() * snap;
+                        if (snapped - drag.value).abs() > 1e-6 {
+                            drag.value = snapped;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if changed {
+            if !drag.undo_done {
+                self.push_undo();
+                drag.undo_done = true;
+            }
+            apply_gizmo_to_project(&mut self.project, &drag);
+            self.anim_rev += 1;
+            self.mark_dirty();
+        }
+        self.gizmo_drag = Some(drag);
+    }
+
+    /// Ends the active gizmo drag, dropping the undo step when nothing moved.
+    pub fn end_gizmo_drag(&mut self) {
+        let Some(drag) = self.gizmo_drag.take() else { return };
+        if drag.undo_done {
+            let moved = drag.value.abs() > 1e-4 || drag.free_vec.length() > 1e-4;
+            if !moved {
+                self.undo_stack.pop();
+            } else {
+                self.toast(match drag.tool {
+                    EditTool::Move => "Moved selection",
+                    EditTool::Resize => "Resized selection",
+                    EditTool::Rotate => "Rotated selection",
+                    _ => "Updated selection",
+                });
+            }
+        }
+    }
+
     /// Handles a primary click at viewport-local position `pos` (in points).
     pub fn click_viewport(&mut self, pos: egui::Pos2, rect: egui::Rect, modifiers: egui::Modifiers) {
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
@@ -2461,6 +2961,114 @@ impl RustbenchApp {
         }
         if self.screenshot_done.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+/// Intersects a ray with a plane. Returns `None` for parallel rays or hits behind.
+fn ray_plane(o: Vec3, d: Vec3, p: Vec3, n: Vec3) -> Option<Vec3> {
+    let denom = d.dot(n);
+    if denom.abs() < 1e-6 {
+        return None;
+    }
+    let t = (p - o).dot(n) / denom;
+    if t <= 0.0 || !t.is_finite() {
+        return None;
+    }
+    Some(o + d * t)
+}
+
+/// Re-applies the gizmo drag on top of the snapshots taken at drag start.
+fn apply_gizmo_to_project(project: &mut Project, drag: &GizmoDrag) {
+    for b in &drag.base {
+        match &b.node {
+            Node::Cube(id) => {
+                let Some(base) = &b.cube else { continue };
+                let Some(c) = project.cube_mut(id) else { continue };
+                match drag.tool {
+                    EditTool::Move => {
+                        let local = if drag.axis >= 3 {
+                            b.parent_rot_inv.transform_vector3(drag.free_vec)
+                        } else {
+                            b.parent_rot_inv.transform_vector3(drag.axis_world * drag.value)
+                        };
+                        for i in 0..3 {
+                            c.from[i] = clean_float(base.from[i] + local[i]);
+                            c.to[i] = clean_float(base.to[i] + local[i]);
+                            c.origin[i] = clean_float(base.origin[i] + local[i]);
+                        }
+                        c.rotation = base.rotation;
+                    }
+                    EditTool::Resize => {
+                        let dir = b.parent_rot_inv.transform_vector3(drag.axis_world);
+                        let mut from = base.from;
+                        let mut to = base.to;
+                        if drag.bidirectional {
+                            for i in 0..3 {
+                                from[i] -= dir[i] * drag.value * 0.5;
+                                to[i] += dir[i] * drag.value * 0.5;
+                                if from[i] > to[i] {
+                                    let mid = (from[i] + to[i]) * 0.5;
+                                    from[i] = mid;
+                                    to[i] = mid;
+                                }
+                            }
+                        } else {
+                            for i in 0..3 {
+                                to[i] += dir[i] * drag.value;
+                                if to[i] < from[i] {
+                                    to[i] = from[i];
+                                }
+                            }
+                        }
+                        for i in 0..3 {
+                            c.from[i] = clean_float(from[i]);
+                            c.to[i] = clean_float(to[i]);
+                        }
+                        c.origin = base.origin;
+                        c.rotation = base.rotation;
+                    }
+                    EditTool::Rotate => {
+                        if drag.axis_world != Vec3::ZERO {
+                            let r_world = Mat4::from_quat(glam::Quat::from_axis_angle(drag.axis_world, drag.value.to_radians()));
+                            let r_delta = b.parent_rot_inv * r_world * b.parent_rot;
+                            let r_old = crate::render::scene::euler_xyz_matrix(base.rotation);
+                            c.rotation = euler_xyz_from_matrix(r_delta * r_old);
+                        }
+                        c.from = base.from;
+                        c.to = base.to;
+                        c.origin = base.origin;
+                    }
+                    _ => {}
+                }
+            }
+            Node::Group(id) => {
+                let Some(base) = &b.group else { continue };
+                let Some(g) = project.group_mut(id) else { continue };
+                match drag.tool {
+                    EditTool::Move => {
+                        let local = if drag.axis >= 3 {
+                            b.parent_rot_inv.transform_vector3(drag.free_vec)
+                        } else {
+                            b.parent_rot_inv.transform_vector3(drag.axis_world * drag.value)
+                        };
+                        for i in 0..3 {
+                            g.origin[i] = clean_float(base.origin[i] + local[i]);
+                        }
+                        g.rotation = base.rotation;
+                    }
+                    EditTool::Rotate => {
+                        if drag.axis_world != Vec3::ZERO {
+                            let r_world = Mat4::from_quat(glam::Quat::from_axis_angle(drag.axis_world, drag.value.to_radians()));
+                            let r_delta = b.parent_rot_inv * r_world * b.parent_rot;
+                            let r_old = crate::render::scene::euler_xyz_matrix(base.rotation);
+                            g.rotation = euler_xyz_from_matrix(r_delta * r_old);
+                        }
+                        g.origin = base.origin;
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 }

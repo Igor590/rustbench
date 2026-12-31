@@ -85,7 +85,7 @@
 - [x] Texture atlas -> `src/io/atlas.rs` + `app::pack_atlas`: 3 tests pass
 - [x] wgpu renderer + checkerboard background -> `src/render/gpu.rs`: screenshots `docs/screenshots/ezy/{editor,paint}.png`
 - [x] CPM animation sampling -> `src/app.rs::sample_cpm_animation` + `src/anim.rs`: 8 tests pass
-- [x] Editor state/undo/file ops/actions -> `src/app.rs`: `tests/editing.rs` 16/16 + manual GUI run + screenshots
+- [x] Editor state/undo/file ops/actions -> `src/app.rs`: `tests/editing.rs` 19/19 + manual GUI run + screenshots (v0.3.0 adds 3D paint, texture resize, interactive gizmo)
 
 ### Entrypoint, IPC, UI
 - [x] CLI + GUI entry -> `src/main.rs`: `--info`, `--bench`, `--export`, `--export-*`, GUI launch with file arg
@@ -123,6 +123,6 @@
 
 ## 7. Final gate
 `python3 <skill>/scripts/verify_gate.py --root .` — not runnable here (no Python). Manual gate:
-release build OK with 0 warnings, 48/48 tests pass (6 codec + 13 scene + 16 editing + 13 parity),
+release build OK with 0 warnings, 51/51 tests pass (6 codec + 13 scene + 19 editing + 13 parity),
 zero `unwrap`/`expect`/`todo!`/`panic!`/`unsafe` in `src/`, 5/5 screenshot states captured at
 1440x900 (`editor`, `paint`, `animate`, `project`, `textures`) with `ezy_Model`.

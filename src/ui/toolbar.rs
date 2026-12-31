@@ -523,6 +523,10 @@ fn image_menu(ui: &mut egui::Ui, app: &mut RustbenchApp) {
         app.apply_texture_operation("rotate_ccw");
     }
     sep(ui);
+    if mi(ui, "Resize Texture...", "", app.selected_texture_index().is_some()) {
+        app.open_resize_texture_dialog();
+    }
+    sep(ui);
     if mi(ui, "Invert Colors", "", true) {
         app.apply_texture_operation("invert");
     }

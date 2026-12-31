@@ -2,14 +2,15 @@
 
 ## Summary
 Native Rust rebuild of Blockbench 5.2.4 focused on the CPM (Customizable Player Models) workflow
-and on performance, with a Blockbench-style interface. Single ~18.7 MB release executable with an
+and on performance, with a Blockbench-style interface. Single ~18.8 MB release executable with an
 egui + wgpu editor, full `.cpmproject` / `.bbmodel` codecs, CPM animation **preview and editing**
 (animation list, keyframe list, timeline dock, bone/keyframe inspector, all seven CPM
 interpolators), CPM extrude slab rendering, six mesh/image exporters (OBJ + MTL + PNG, binary STL,
 glTF 2.0 embedded, Java Block/Item JSON, Bedrock geometry JSON, PNG), texture atlas packing,
-texture/UV editor with painting tools, outliner with multi-selection and context menus,
-Edit/Paint/Animate modes, Blockbench dark palette and embedded Assistant / Font Awesome / Material
-Icons fonts.
+texture/UV editor with painting tools, **direct 3D painting on the model**, **texture resizing**
+(Scale and Canvas modes), **interactive move/resize/rotate gizmo** in the viewport, outliner with
+multi-selection and context menus, Edit/Paint/Animate modes, Blockbench dark palette and embedded
+Assistant / Font Awesome / Material Icons fonts.
 
 Two real models ship as fixtures and cover the README, screenshots, tests and benchmarks:
 - **`red - BASE`** (`tests/fixtures/red_base.cpmproject`) — 133 cubes, 139 groups, 256x256 UV
@@ -32,16 +33,16 @@ Two real models ship as fixtures and cover the README, screenshots, tests and be
 | Scene/transforms/picking/camera + extrude slab | `src/render/scene.rs` | Three.js conventions, CPM `BoxRender.ExtrudedMesh` | done |
 | wgpu renderer + checkerboard background | `src/render/gpu.rs` | offscreen target + egui native texture + fullscreen checker pass | done |
 | Editor state, undo, anim sampling | `src/app.rs` | CPM `Animation`, `InterpolatorChannel`, `AnimFrame` | done |
-| Editor actions (copy/paste, rotate, flip, flags, find/replace, CPM parts, keyframes, texture ops, painting, atlas) | `src/app.rs` | Blockbench 5.2.4 menus / CPM animation JSON schema | done, covered by `tests/editing.rs` |
+| Editor actions (copy/paste, rotate, flip, flags, find/replace, CPM parts, keyframes, texture ops, painting, atlas, 3D paint, texture resize, gizmo drag) | `src/app.rs` | Blockbench 5.2.4 menus / CPM animation JSON schema / `textures.js resizeDialog` / `edit_transform.js` | done, covered by `tests/editing.rs` |
 | Theme, embedded fonts, widgets | `src/ui/theme.rs`, `assets/fonts/` | Blockbench `.bbtheme` palette, Assistant + FA + Material Icons metrics | done |
 | Layout, splitters, status bar | `src/ui/mod.rs` | Blockbench 5.2.4 layout at 1440x900 | done |
 | Menu bar, shortcuts, tab bar, mode toolbars | `src/ui/toolbar.rs` | Blockbench 5.2.4 menu inventory (`out/bb_menus.txt`) | done (CPM scope + exporters) |
 | Outliner | `src/ui/outliner.rs` | Blockbench outliner (28 px rows, icons, eye, search, context menu) | done |
 | Properties tabs (Transform/Project/Textures/Animations/Paint) | `src/ui/properties.rs` | Blockbench properties panel | done |
-| Viewport (camera, gizmo, orbit axes, overlays) | `src/ui/viewport.rs` | Blockbench viewport controls | done |
+| Viewport (camera, interactive gizmo, 3D paint, orbit axes, overlays) | `src/ui/viewport.rs` | Blockbench viewport controls / paint mode | done |
 | UV / Paint / Textures panels | `src/ui/texture_editor.rs` | Blockbench UV + Paint panels | done |
 | Animation panels + timeline | `src/ui/animations.rs` | Blockbench Animate mode / CPM animation frames + interpolator selector | done |
-| Dialogs (About, New, Settings, Find & Replace, close, warnings, error) | `src/ui/dialogs.rs` | — | done |
+| Dialogs (About, New, Settings, Resize Texture, Find & Replace, close, warnings, error) | `src/ui/dialogs.rs` | Blockbench `resizeDialog` | done |
 | CLI (`--info`, `--export`, `--export-cpm`, `--export-bbmodel`, `--bench`, `--new-*`) + GUI entry | `src/main.rs` | — | done |
 
 ## Fixtures
@@ -62,17 +63,39 @@ Two real models ship as fixtures and cover the README, screenshots, tests and be
 | Gate | Result |
 |---|---|
 | `cargo build --release` | PASS (0 warnings) |
-| `cargo test --release` | PASS — 48/48 (6 codec/round-trip + 13 renderer/scene + 16 editor actions + 13 parity) |
+| `cargo test --release` | PASS — 51/51 (6 codec/round-trip + 13 renderer/scene + 19 editor actions + 13 parity) |
 | Round-trip idempotence on both real fixtures (`red - BASE`, `ezy_Model`) | PASS |
 | `red - BASE` structure/flags test (`red_base_fixture_preserves_all_cubes`) | PASS |
 | `ezy_Model` structure/animations/effects test (`ezy_model_fixture_preserves_geometry_animations_and_effects`) | PASS |
 | CPM -> bbmodel -> CPM fidelity on both fixtures | PASS |
 | Zip layout/schema vs CPM expectations | PASS (on `ezy_Model`) |
-| Editor action tests (`tests/editing.rs`, headless `RustbenchApp::headless`) | PASS 16/16 |
+| Editor action tests (`tests/editing.rs`, headless `RustbenchApp::headless`) | PASS 19/19 |
 | Parity tests (`tests/parity.rs`: interpolators, extrude, exporters, atlas) | PASS 13/13 |
 | No `unwrap()`, `expect()`, `todo!()`, `unimplemented!()`, `panic!()`, `unsafe` in `src/` | PASS |
 | Screenshot regression (5 states at 1440x900, `ezy_Model`) | PASS — `docs/screenshots/ezy/{editor,paint,animate,project,textures}.png` |
 | `verify_gate.py` / `leaf_order.py` | NOT RUN — Python/Node unavailable in this environment |
+
+Round 3 fixes (feedback from the user's friend: "cannot paint the model", "cannot increase the
+texture size", "cannot manipulate cubes"):
+- **3D painting** — `pick_surface` in `src/render/scene.rs` raycasts the actual textured cube
+  triangles (Möller–Trumbore over the same face positions/UVs used by the mesh builder, including
+  face rotation, box UV and per-texture UV resolution vs PNG pixel size) and returns cube, face,
+  texture and texel; `RustbenchApp::paint_model_at` paints that texel with the active tool
+  (Paint, Erase, Pick, Fill), interpolates drag strokes, keeps one undo step per stroke and selects
+  the hit face/texture. The viewport implements the Paint-mode drag, shows a brush cursor and
+  ignores the overlay buttons.
+- **Resize texture** — `RustbenchApp::resize_texture` (undoable, 1–4096 px) plus the "Resize
+  texture" dialog (`src/ui/dialogs.rs`, opened from the Textures toolbar, the texture context
+  menu, the Textures tab, the Project tab Resolution row and the Image menu): Scale mode performs
+  a nearest-neighbour pixel resample keeping every UV untouched (so the model keeps its look with
+  more pixels to paint on), Canvas mode pads/crops the canvas with pixels anchored top-left and
+  new area transparent. PNG is re-encoded lazily on save/export.
+- **Interactive gizmo** — `src/ui/viewport.rs` now hit-tests the X/Y/Z arrows and the center
+  handle and highlights the hovered/active handle; `RustbenchApp::begin/update/end_gizmo_drag`
+  drags Move (axis planes or free camera-plane move), Resize (`to` side, or both sides with
+  `Alt`) and Rotate (parent/world space, 15° snap, `Ctrl` for 1°) from a per-drag element
+  snapshot, with a single undo step, a floating drag readout and no selection change when clicking
+  the gizmo.
 
 Fixed while implementing parity:
 - CPM duplicate group names could collide with literal names (`pupila`, `pupila` -> `pupila1`,
@@ -131,8 +154,10 @@ Notes from the `red - BASE` fixture:
   separator before the time.
 
 ## Screenshots (`docs/screenshots/ezy/`, 1440x900, release build, all using `ezy_Model`)
-- `editor.png` — Edit mode, `olhos` cube selected, Transform tab, UV editor and outliner.
-- `paint.png` — Paint mode, paint tool active on the 512x512 `skin` texture, brush/color panel.
+- `editor.png` — Edit mode, `Head` cube selected with the X/Y/Z gizmo at its pivot, Transform tab
+  (position/size/pivot/rotation), UV editor, outliner and the Resize texture button in Textures.
+- `paint.png` — Paint mode, textured model in the viewport ready for direct 3D painting, 512x512
+  texture canvas in the Paint panel, brush/color panel and Textures list.
 - `animate.png` — Animate mode, animation `p` at 3200 ms (frame 22/54), selected row visible in
   the animations list, per-frame keyframe list, 54-frame timeline with keyframe diamonds, live
   pose with glow/recolor effects, KEYFRAME inspector for `Head Item`.
@@ -152,7 +177,7 @@ The old top-level `docs/screenshots/*.png` captures were replaced by `docs/scree
 21 366 bytes PNG), 6 root parts, 14 CPM animations, 1 extra file, 0 warnings, load 7.9 ms.
 
 Editor frame (release, `red - BASE`): mesh rebuild 1.24–1.40 ms, CPU render submission
-0.09–0.22 ms, steady 144 FPS / 6.75–7.22 ms frame time. Release binary **18,737,664 bytes**
+0.09–0.22 ms, steady 144 FPS / 6.75–7.22 ms frame time. Release binary **18,754,048 bytes**
 (17.9 MiB).
 
 ## Known gaps (not done and why)
@@ -170,6 +195,10 @@ Editor frame (release, `red - BASE`): mesh rebuild 1.24–1.40 ms, CPU render su
   become per-face cubes.
 - **CPM animation preview** — `interpolateVal` per-component flag and expression components not
   evaluated; `hidden` animations are listed.
+- **Texture resize / 3D paint details** — resize supports Scale (nearest resample, UVs untouched)
+  and Canvas (top-left pad/crop, transparent fill) up to 4096 px, without Blockbench's animated
+  texture frame count or crop fill color/repeat options; 3D paint interpolates strokes in texture
+  space, so a drag across separate UV islands paints a line between them.
 - **UI parity** — rebuilt in egui, not pixel-identical; generic Blockbench paint layers/texture
   groups and some panels are simplified.
 - **Gate scripts** — `verify_gate.py` / `leaf_order.py` not executed (no Python/Node).

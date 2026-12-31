@@ -3,7 +3,7 @@
 
 use rustbench::app::{EditorMode, RustbenchApp};
 use rustbench::io;
-use rustbench::model::{Node, Project};
+use rustbench::model::{Cube, Node, Project};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
@@ -470,6 +470,303 @@ fn modes_switch_and_keep_right_tab_consistent() {
     app.set_mode(EditorMode::Edit);
     assert_eq!(app.mode, EditorMode::Edit);
     assert_ne!(app.ui.right_tab, rustbench::ui::RightTab::Animations);
+}
+
+#[test]
+fn paint_directly_on_model_uses_face_uv_and_stroke() {
+    use eframe::egui;
+    use glam::Vec3;
+    use rustbench::app::PaintTool;
+    use rustbench::model::FACE_E;
+
+    let mut project = Project::new_free("paint3d");
+    let tex_id = project.textures[0].uuid.clone();
+    let mut cube = Cube::new("cube1", "cube", [-4.0, -4.0, -4.0], [4.0, 4.0, 4.0]);
+    cube.box_uv = false;
+    for f in &mut cube.faces {
+        f.texture = Some(tex_id.clone());
+        f.uv = [0.0, 0.0, 16.0, 16.0];
+        f.enabled = true;
+    }
+    project.cubes.push(cube);
+
+    // Ray straight down -X into the center of the east face.
+    let hit = rustbench::render::scene::pick_surface(&project, None, Vec3::new(50.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0))
+        .expect("ray hits east face");
+    assert_eq!(hit.cube, "cube1");
+    assert_eq!(hit.face, FACE_E);
+    assert_eq!(hit.texture, tex_id);
+    assert!((7..=8).contains(&hit.texel.0) && (7..=8).contains(&hit.texel.1), "center texel, got {:?}", hit.texel);
+
+    let mut app = RustbenchApp::headless(project);
+    let orig_rgba = app.project.textures[0].rgba.clone();
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    app.viewport_rect = Some(rect);
+    app.camera.target = Vec3::ZERO;
+    app.camera.yaw = std::f32::consts::FRAC_PI_2; // eye on +X looking toward -X
+    app.camera.pitch = 0.0;
+    app.camera.distance = 30.0;
+    app.set_mode(EditorMode::Paint);
+    app.ui.tex_tool = PaintTool::Paint;
+    app.ui.tex_color = [1.0, 0.0, 0.0];
+    app.ui.tex_alpha = 1.0;
+    app.ui.tex_brush = 1;
+    app.ui.tex_mirror = false;
+
+    let aspect = rect.width() / rect.height();
+    let project_screen = |p: Vec3| {
+        let (x, y) = app.camera.project(p, aspect, rect.width(), rect.height()).expect("project");
+        egui::Pos2::new(rect.left() + x, rect.top() + y)
+    };
+    let center = project_screen(Vec3::ZERO);
+    let p2 = project_screen(Vec3::new(4.0, 2.0, 2.0));
+    assert!(app.paint_model_at(center, rect), "3D paint hits the model");
+    assert_eq!(app.ui.selected_texture.as_deref(), Some(tex_id.as_str()));
+    assert_eq!(app.ui.selected_face, FACE_E);
+    let red_pixels = |app: &RustbenchApp| -> Vec<(usize, usize)> {
+        let w = app.project.textures[0].width as usize;
+        let r = &app.project.textures[0].rgba;
+        let mut out = Vec::new();
+        for y in 0..app.project.textures[0].height as usize {
+            for x in 0..w {
+                let off = (y * w + x) * 4;
+                if r[off] == 255 && r[off + 1] == 0 && r[off + 2] == 0 && r[off + 3] == 255 {
+                    out.push((x, y));
+                }
+            }
+        }
+        out
+    };
+    let first = red_pixels(&app);
+    let (hx, hy) = (hit.texel.0 as usize, hit.texel.1 as usize);
+    assert!(
+        first.iter().any(|&(x, y)| x.abs_diff(hx) <= 1 && y.abs_diff(hy) <= 1),
+        "painted the picked face around {hx},{hy}: {first:?}"
+    );
+
+    // Drag to a second point on the face: same stroke, no extra undo step.
+    assert!(app.paint_model_at(p2, rect));
+    let second = red_pixels(&app);
+    assert!(
+        second.iter().any(|&(x, y)| (3..=4).contains(&x) && (3..=4).contains(&y)),
+        "second point mapped near (4,4): {second:?}"
+    );
+
+    // One undo restores the whole pre-stroke texture.
+    app.undo();
+    assert_eq!(app.project.textures[0].rgba, orig_rgba, "stroke is a single undo step");
+
+    // Pick reads the pixel color under the cursor via the 3D cursor.
+    assert!(app.paint_model_at(center, rect));
+    app.ui.tex_tool = PaintTool::Pick;
+    app.ui.tex_color = [0.0, 0.0, 0.0];
+    assert!(app.paint_model_at(center, rect));
+    assert!((app.ui.tex_color[0] - 1.0).abs() < 1e-6 && app.ui.tex_color[1].abs() < 1e-6);
+
+    // Fill on a fresh texture covers the connected blank region.
+    let mut app_fill = RustbenchApp::headless({
+        let mut p = Project::new_free("fill3d");
+        let tid = p.textures[0].uuid.clone();
+        let mut c = Cube::new("cube1", "cube", [-4.0, -4.0, -4.0], [4.0, 4.0, 4.0]);
+        c.box_uv = false;
+        for f in &mut c.faces {
+            f.texture = Some(tid.clone());
+            f.uv = [0.0, 0.0, 16.0, 16.0];
+        }
+        p.cubes.push(c);
+        p
+    });
+    app_fill.viewport_rect = Some(rect);
+    app_fill.camera.target = Vec3::ZERO;
+    app_fill.camera.yaw = std::f32::consts::FRAC_PI_2;
+    app_fill.camera.pitch = 0.0;
+    app_fill.camera.distance = 30.0;
+    app_fill.set_mode(EditorMode::Paint);
+    app_fill.ui.tex_tool = PaintTool::Fill;
+    app_fill.ui.tex_color = [0.0, 1.0, 0.0];
+    app_fill.ui.tex_alpha = 1.0;
+    let center_fill = {
+        let (x, y) = app_fill.camera.project(Vec3::ZERO, aspect, rect.width(), rect.height()).expect("project");
+        egui::Pos2::new(rect.left() + x, rect.top() + y)
+    };
+    assert!(app_fill.paint_model_at(center_fill, rect));
+    let off = (0usize * 16 + 0) * 4;
+    let r = &app_fill.project.textures[0].rgba;
+    assert_eq!([r[off], r[off + 1], r[off + 2], r[off + 3]], [0, 255, 0, 255]);
+}
+
+#[test]
+fn resize_texture_scale_and_canvas_modes_roundtrip() {
+    let mut project = Project::new_free("resize");
+    let tex_id = project.textures[0].uuid.clone();
+    let mut cube = Cube::new("cube1", "cube", [-4.0, -4.0, -4.0], [4.0, 4.0, 4.0]);
+    cube.box_uv = false;
+    for f in &mut cube.faces {
+        f.texture = Some(tex_id.clone());
+        f.uv = [1.0, 2.0, 13.0, 14.0];
+    }
+    project.cubes.push(cube);
+    let mut app = RustbenchApp::headless(project);
+    let width_before = app.project.texture_width;
+    let uv_before = (app.project.textures[0].uv_width, app.project.textures[0].uv_height);
+    let faces_before: Vec<[f32; 4]> = app.project.cubes[0].faces.iter().map(|f| f.uv).collect();
+    let orig_rgba = app.project.textures[0].rgba.clone();
+    let orig_name = app.project.textures[0].name.clone();
+
+    // Paint a distinctive pixel at (3, 5).
+    app.paint_pixel(0, 3, 5, [10, 20, 30, 255]);
+
+    // Scale 2x: pixels resampled, UVs and sizes untouched.
+    assert!(app.resize_texture(0, 32, 32, true));
+    assert_eq!((app.project.textures[0].width, app.project.textures[0].height), (32, 32));
+    assert_eq!((app.project.textures[0].uv_width, app.project.textures[0].uv_height), uv_before);
+    assert_eq!(app.project.texture_width, width_before);
+    assert!(app.project.textures[0].dirty);
+    assert_eq!(app.project.textures[0].name, orig_name);
+    for f in 0..6 {
+        assert_eq!(app.project.cubes[0].faces[f].uv, faces_before[f], "UVs unchanged by scale");
+    }
+    let px_at = |app: &RustbenchApp, x: u32, y: u32| -> [u8; 4] {
+        let w = app.project.textures[0].width;
+        let off = ((y * w + x) * 4) as usize;
+        let r = &app.project.textures[0].rgba;
+        [r[off], r[off + 1], r[off + 2], r[off + 3]]
+    };
+    assert_eq!(px_at(&app, 6, 10), [10, 20, 30, 255], "pixel scaled 2x");
+    assert_eq!(px_at(&app, 7, 11), [10, 20, 30, 255]);
+    assert_eq!(px_at(&app, 0, 0), [200, 200, 205, 255]);
+
+    // Undo restores pixels and dimensions.
+    app.undo();
+    assert_eq!((app.project.textures[0].width, app.project.textures[0].height), (16, 16));
+    assert_eq!(px_at(&app, 3, 5), [10, 20, 30, 255]);
+    // Re-apply scale for the remaining checks.
+    assert!(app.resize_texture(0, 32, 32, true));
+
+    // Canvas mode: grow to 40x20 keeping pixels at top-left, new area transparent.
+    assert!(app.resize_texture(0, 40, 20, false));
+    assert_eq!((app.project.textures[0].width, app.project.textures[0].height), (40, 20));
+    assert_eq!(px_at(&app, 6, 10), [10, 20, 30, 255]);
+    assert_eq!(px_at(&app, 39, 19), [0, 0, 0, 0], "new canvas area is transparent");
+    assert_eq!((app.project.textures[0].uv_width, app.project.textures[0].uv_height), uv_before);
+
+    // Canvas mode crop: shrink cuts pixels outside the new bounds.
+    assert!(app.resize_texture(0, 8, 12, false));
+    assert_eq!((app.project.textures[0].width, app.project.textures[0].height), (8, 12));
+    assert_eq!(px_at(&app, 6, 10), [10, 20, 30, 255], "scaled pixel inside crop survives");
+    assert_eq!(app.project.textures[0].rgba.len(), 8 * 12 * 4);
+
+    // Invalid sizes are rejected and leave the texture alone.
+    assert!(!app.resize_texture(0, 0, 8, true));
+    assert!(app.ui.error.is_some());
+    app.ui.error = None;
+    assert!(!app.resize_texture(0, 5000, 8, true));
+    assert!(app.ui.error.is_some());
+    assert_eq!(app.project.textures[0].width, 8);
+    // Same size is a no-op.
+    assert!(!app.resize_texture(0, 8, 12, true));
+
+    // Undo chain: back to the painted 16x16 state.
+    app.undo(); // undo crop 8x12
+    app.undo(); // undo canvas 40x20
+    app.undo(); // undo scale 32
+    assert_eq!((app.project.textures[0].width, app.project.textures[0].height), (16, 16));
+    let mut expected = orig_rgba.clone();
+    let off = ((5 * 16 + 3) * 4) as usize;
+    expected[off..off + 4].copy_from_slice(&[10, 20, 30, 255]);
+    assert_eq!(app.project.textures[0].rgba, expected);
+}
+
+#[test]
+fn gizmo_drag_moves_resizes_and_rotates_cube() {
+    use eframe::egui;
+    use glam::Vec3;
+    use rustbench::app::EditTool;
+
+    let mut project = Project::new_free("gizmo");
+    let cube = Cube::new("cube1", "cube", [-4.0, -4.0, -4.0], [4.0, 4.0, 4.0]);
+    project.cubes.push(cube);
+    project.root.push(Node::Cube("cube1".into()));
+    let mut app = RustbenchApp::headless(project);
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    app.viewport_rect = Some(rect);
+    app.camera.target = Vec3::ZERO;
+    app.camera.yaw = std::f32::consts::FRAC_PI_2; // eye on +X looking -X
+    app.camera.pitch = 0.0;
+    app.camera.distance = 40.0;
+    app.ui.gizmo_world = true;
+    app.select(Some(Node::Cube("cube1".into())));
+    app.set_mode(EditorMode::Edit);
+
+    let aspect = rect.width() / rect.height();
+    let screen = |app: &RustbenchApp, p: Vec3| {
+        let (x, y) = app.camera.project(p, aspect, rect.width(), rect.height()).expect("project");
+        egui::Pos2::new(rect.left() + x, rect.top() + y)
+    };
+    let origin = screen(&app, Vec3::ZERO);
+
+    // ---- Move along Y by +10 world units ----
+    assert!(app.begin_gizmo_drag(EditTool::Move, 1, origin, rect, false));
+    assert!(app.gizmo_drag.is_some());
+    app.update_gizmo_drag(screen(&app, Vec3::new(0.0, 10.0, 0.0)), false);
+    {
+        let c = app.project.cube("cube1").unwrap();
+        assert!((c.from[1] - 6.0).abs() < 0.01, "from.y {}", c.from[1]);
+        assert!((c.to[1] - 14.0).abs() < 0.01, "to.y {}", c.to[1]);
+        assert!((c.origin[1] - 10.0).abs() < 0.01, "origin.y {}", c.origin[1]);
+        assert!((c.from[0] + 4.0).abs() < 1e-4 && (c.from[2] + 4.0).abs() < 1e-4, "other axes untouched");
+    }
+    app.end_gizmo_drag();
+    assert!(app.gizmo_drag.is_none());
+    app.undo();
+    {
+        let c = app.project.cube("cube1").unwrap();
+        assert!((c.from[1] + 4.0).abs() < 1e-4 && (c.origin[1]).abs() < 1e-4, "undo restores move");
+    }
+
+    // ---- Resize along Y: one side ----
+    app.select(Some(Node::Cube("cube1".into())));
+    assert!(app.begin_gizmo_drag(EditTool::Resize, 1, origin, rect, false));
+    app.update_gizmo_drag(screen(&app, Vec3::new(0.0, 10.0, 0.0)), false);
+    {
+        let c = app.project.cube("cube1").unwrap();
+        assert!((c.from[1] + 4.0).abs() < 1e-4, "from.y stays");
+        assert!((c.to[1] - 14.0).abs() < 0.01, "to.y grows {}", c.to[1]);
+        assert!(c.origin[1].abs() < 1e-4, "origin stays");
+    }
+    app.end_gizmo_drag();
+    app.undo();
+
+    // ---- Resize along Y: both sides (Alt) ----
+    app.select(Some(Node::Cube("cube1".into())));
+    assert!(app.begin_gizmo_drag(EditTool::Resize, 1, origin, rect, true));
+    app.update_gizmo_drag(screen(&app, Vec3::new(0.0, 4.0, 0.0)), false);
+    {
+        let c = app.project.cube("cube1").unwrap();
+        assert!((c.from[1] + 6.0).abs() < 0.01, "from.y {}", c.from[1]);
+        assert!((c.to[1] - 6.0).abs() < 0.01, "to.y {}", c.to[1]);
+    }
+    app.end_gizmo_drag();
+    app.undo();
+
+    // ---- Rotate around X by 90 deg (snap step 15) ----
+    app.select(Some(Node::Cube("cube1".into())));
+    let start = screen(&app, Vec3::new(0.0, 8.0, 0.0));
+    assert!(app.begin_gizmo_drag(EditTool::Rotate, 0, start, rect, false));
+    app.update_gizmo_drag(screen(&app, Vec3::new(0.0, 0.0, 8.0)), false);
+    {
+        let c = app.project.cube("cube1").unwrap();
+        assert!((c.rotation[0] - 90.0).abs() < 0.01, "rotation.x {}", c.rotation[0]);
+        assert!(c.rotation[1].abs() < 1e-3 && c.rotation[2].abs() < 1e-3);
+        assert_eq!(c.from, [-4.0, -4.0, -4.0]);
+        assert_eq!(c.to, [4.0, 4.0, 4.0]);
+    }
+    app.end_gizmo_drag();
+    app.undo();
+    {
+        let c = app.project.cube("cube1").unwrap();
+        assert!(c.rotation[0].abs() < 1e-4, "undo restores rotation");
+    }
 }
 
 // Small extension helpers used only by tests, built on public project JSON.

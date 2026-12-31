@@ -7,7 +7,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2024-18181B?style=flat-square&logo=rust&logoColor=FF2A2A)](https://www.rust-lang.org)
 [![egui](https://img.shields.io/badge/UI-egui%200.38%20%2B%20wgpu%2030-18181B?style=flat-square&logo=rust&logoColor=FF2A2A)](https://github.com/emilk/egui)
 [![License](https://img.shields.io/badge/license-MIT-18181B?style=flat-square)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-48%20passing-18181B?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-51%20passing-18181B?style=flat-square)](#testing)
 
 <img src="docs/screenshots/ezy/editor.png" alt="Rustbench editor with the ezy_Model CPM model open in Edit mode" width="100%" />
 
@@ -16,7 +16,7 @@
 ## Why
 
 Blockbench is an Electron app: a Chromium renderer, a JavaScript editor and a plugin runtime for
-every workflow. Rustbench rebuilds the editor as a single native executable (~18.7 MB) with a wgpu
+every workflow. Rustbench rebuilds the editor as a single native executable (~18.8 MB) with a wgpu
 renderer and keeps the part that matters for Minecraft players: the **CPM plugin** — import, edit,
 preview and export `.cpmproject` archives with every CPM property, animation, description and extra
 file preserved — inside a UI that follows Blockbench's layout, palette and iconography.
@@ -45,7 +45,7 @@ file preserved — inside a UI that follows Blockbench's layout, palette and ico
 
 ## Screenshots
 
-| Edit mode — Transform tab, UV panel, outliner | Paint mode — texture canvas, brush and color |
+| Edit mode — interactive gizmo, Transform tab, UV panel, outliner | Paint mode — 3D painting on the model, texture canvas, brush and color |
 |---|---|
 | ![Edit mode](docs/screenshots/ezy/editor.png) | ![Paint mode](docs/screenshots/ezy/paint.png) |
 | **Animate mode — timeline and keyframe editor** | **Project tab — CPM settings and statistics** |
@@ -95,17 +95,21 @@ keyframe list, the scrubbing timeline, the live viewport pose and the keyframe i
 - **3D viewport** — wgpu offscreen renderer (opaque + translucent passes, per-texture batches,
   glow/recolor shading, CPM extrude slabs, ground grid, checkerboard background), orange selection
   outline, hover outline, X/Y/Z selection gizmo with center handle (parent or world space), colored
-  orbit axis widget, hover pick preview. Camera: **RMB drag orbit**, **MMB drag pan**, **wheel
-  zoom**, **LMB click select** (`Ctrl` selects the group, clicking a selected cube selects its
-  group), double-click or `F` focuses, view presets in View menu.
+  orbit axis widget, hover pick preview. **Interactive gizmo**: drag the X/Y/Z arrows in Edit mode
+  to **Move / Resize / Rotate** the selection (Move also has a free center handle on the camera
+  plane; Resize grows the `to` side with `Alt` growing both sides; Rotate snaps to 15° and `Ctrl`
+  for 1°; drag readout shows the live value; one undo step per drag). Camera: **RMB drag orbit**,
+  **MMB drag pan**, **wheel zoom**, **LMB click select** (`Ctrl` selects the group, clicking a
+  selected cube selects its group), double-click or `F` focuses, view presets in View menu.
 - **UV / Textures panel** (left, Edit mode) — header with `UV` + resolution + fit button, face
   navigation (North/East/South/West/Up/Down), checkered texture canvas with wheel zoom and fit,
   live UV overlay for the selected cube(s) with the active face highlighted, U/V/W/H readout, tool
   row (paint toggle, eyedropper, fit, zoom, flip, rotate, pixel grid, color swatch), and the
-  Textures list with 32 px thumbnails, resolution/scale subtitle, add/load/remove, save as PNG and
-  "switch to Paint mode".
+  Textures list with 32 px thumbnails, resolution/scale subtitle, add/load/remove, **Resize
+  texture**, save as PNG and "switch to Paint mode".
 - **Dialogs** — About, New CPM project (resolution + skin type), Settings (grid, checkerboard,
-  gizmo, HUD, gizmo space, FPS, paint options, reset layout), Find and Replace, Close project
+  gizmo, HUD, gizmo space, FPS, paint options, reset layout), **Resize texture** (width/height
+  with 2x/128+/512/1024 presets, Scale vs Canvas mode), Find and Replace, Close project
   confirmation, import notes, error dialog.
 - **Shortcuts** — `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`, `Ctrl+S` / `Ctrl+Shift+S`, `Ctrl+O`,
   `Ctrl+N`, `Ctrl+D`, `Ctrl+C/X/V`, `Ctrl+A`, `Ctrl+F`, `Delete`, `F`, `Space` play/pause, `K`
@@ -115,15 +119,21 @@ keyframe list, the scrubbing timeline, the live viewport pose and the keyframe i
 
 ### Modes
 - **Edit** — Move / Resize / Rotate / Pivot / Vertex tool strip, Parent/World gizmo space dropdown,
-  flip button, selection transforms (rotate ±90° around selection center, mirror on X/Y/Z around
-  the selection center or world origin, center pivots), copy/cut/paste (paste shifts +1 on X,
-  clones entire group subtrees, keeps names unique, assigns new UUIDs and store IDs), duplicate,
-  delete (skips locked elements and selects the parent), select all/none/invert, lock/unlock,
-  find & replace names, 64-step undo/redo.
-- **Paint** — large texture canvas with Brush, Eraser, Bucket Fill and Color Picker; brush size,
-  opacity, color swatches + RGB fields; mirror painting, pixel grid, live UV overlay; drag strokes
-  with line interpolation and a brush footprint cursor; `Alt` temporary picker; texel RGBA
-  readout; image operations (Flip X/Y, Rotate CW/CCW, Invert, Grayscale, Clear) with undo. The
+  flip button, **drag-able viewport gizmo** (Move along X/Y/Z or free on the camera plane; Resize
+  pulls the `to` side along one axis or both sides with `Alt`; Rotate around X/Y/Z with 15° snap
+  and `Ctrl` for 1° fine steps, working in parent or world space), selection transforms (rotate
+  ±90° around selection center, mirror on X/Y/Z around the selection center or world origin,
+  center pivots), copy/cut/paste (paste shifts +1 on X, clones entire group subtrees, keeps names
+  unique, assigns new UUIDs and store IDs), duplicate, delete (skips locked elements and selects
+  the parent), select all/none/invert, lock/unlock, find & replace names, 64-step undo/redo.
+- **Paint** — **paint directly on the 3D model**: clicking and dragging on the viewport raycasts
+  the actual cube triangles, maps the hit through the face UVs (including box UV, per-face UV,
+  face rotation and UV resolution vs PNG pixel size) to a texture pixel and paints with the active
+  brush (Paint, Erase, Pick, Fill), interpolating strokes between pointer positions and showing a
+  brush cursor; the hit cube face and texture become selected. The large 2D texture canvas also
+  supports Brush, Eraser, Bucket Fill and Color Picker; brush size, opacity, color swatches + RGB
+  fields; mirror painting, pixel grid, live UV overlay; texel RGBA readout; image operations
+  (Flip X/Y, Rotate CW/CCW, Invert, Grayscale, Clear) and **Resize Texture** with undo. The
   viewport hides the transform gizmo while painting.
 - **Animate** — animations panel (add/delete/play, duration, frame count, LOOP/ADD badges, cleaned
   fallback names for CPM files like `v_bow_right__<uuid>.json` -> `bow_right`, auto-scroll to the
@@ -135,7 +145,10 @@ keyframe list, the scrubbing timeline, the live viewport pose and the keyframe i
   interpolator, and create a new CPM animation from scratch. Playback and scrubbing sample every
   channel through the animation's CPM interpolator and apply the live pose in the viewport.
 - **Texture / image editor** — flip, rotate, invert, grayscale, clear, pixel paint, brush, flood
-  fill, picker, PNG load/save, blank texture creation; PNG re-encoding is deferred until save.
+  fill, picker, PNG load/save, blank texture creation, **Resize Texture** (Scale mode resamples
+  the image with nearest neighbour and keeps all UVs so the model looks identical with more pixels
+  to paint on; Canvas mode keeps existing pixels at the top-left, fills the new area transparent
+  and leaves UVs untouched; 1–4096 px, undoable); PNG re-encoding is deferred until save.
   **Pack Texture Atlas** merges every texture into one power-of-two atlas (shelf packing) and
   remaps cube UVs.
 
@@ -324,7 +337,7 @@ assets/fonts/ embedded Assistant (OFL), Font Awesome 5 Free (OFL), Material Icon
 cargo test
 ```
 
-48 tests, all passing:
+51 tests, all passing:
 
 - `tests/cpm_roundtrip.rs` (6 tests) — CPM round trip and idempotence for both real fixtures
   (`red - BASE`, `ezy_Model`); a dedicated `red_base` test asserting 133 cubes, 139 groups, 6 root
@@ -338,13 +351,18 @@ cargo test
   pivot rotation, parent transform multiplication, group rotation in the mesh, Blockbench box-UV
   layout and 90-degree UV rotation, ray picking, hidden cubes, selection outline/grid line counts,
   camera projection round trip, additive animation sign mapping, interpolation and visibility.
-- `tests/editing.rs` (16 headless app tests via `RustbenchApp::headless`) — find & replace + undo,
+- `tests/editing.rs` (19 headless app tests via `RustbenchApp::headless`) — find & replace + undo,
   copy/paste of cubes and whole group subtrees, delete with lock handling and parent selection,
   90-degree rotate round trip, in-place mirror, visibility/box UV/face UV/pivot-center flags with
   undo/redo, CPM keyframe add/edit/reset/remove and frame add/remove (on `ezy_Model`, 4-frame
   `respirar`), animation create/delete, animation interpolator read/change with undo, atlas pack
   with undo/redo, texture operations with undo, brush/flood-fill/paint pixel precision, CPM
-  second-layer parts + export + reset rig, mode switching, and the `red - BASE` structure.
+  second-layer parts + export + reset rig, mode switching, and the `red - BASE` structure;
+  **3D paint on the model** (raycast face/UV pick, stroke interpolation and single undo step,
+  pick and bucket fill through the viewport), **Resize texture** (Scale mode 2x pixel resample
+  with UVs untouched, Canvas mode pad and crop keeping pixels top-left, undo chain and invalid
+  sizes) and **interactive gizmo** (Move along Y, Resize one-sided and Alt both-sides, Rotate
+  around X with 15° snap, undo restoring every drag).
 - `tests/parity.rs` (13 tests) — CPM interpolator kernels (linear, trig, step, natural cubic
   splines, rotation unwrapping), `sample_cpm_animation` interpolator selection, extrude slab
   geometry and edge UVs (including UV-resolution vs texture-pixel-size regression), export flag
@@ -385,6 +403,12 @@ Blockbench 5.2.4 at 1440x900.
 - **CPM animation preview**: per-component `interpolateVal` and expression-driven components are
   not evaluated; `hidden` CPM animations are listed like the others. Editing covers CPM
   animations; Blockbench's generic animation format is preserved in `.bbmodel` round trips only.
+- **Texture resize**: implements Blockbench's Scale mode (nearest-neighbour resample, UVs
+  unchanged) and a simple Canvas mode (top-left pad/crop, transparent fill, UVs unchanged) up to
+  4096 px; the animated-texture frame count, crop-fill color/repeat options are not implemented
+  (CPM textures are single-frame). 3D painting edits the whole texture pixel under the cursor; it
+  does not resolve per-polygon UV islands, so dragging across separate UV islands paints a
+  straight line in texture space between them.
 - **UI parity**: the layout, palette, fonts, menus, panel metrics and controls follow Blockbench
   5.2.4 at 1440x900, but the UI is rebuilt with egui rather than being pixel-identical.
 - **Gate scripts**: `verify_gate.py` / `leaf_order.py` from the porting workflow could not be run

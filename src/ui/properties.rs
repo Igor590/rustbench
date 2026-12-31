@@ -782,6 +782,7 @@ fn project_tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
     ui.add_space(6.0);
     let mut p = app.project.clone();
     let mut changed = false;
+    let mut resize_req = false;
     t::section(ui, "PROJECT");
     ui.horizontal(|ui| {
         label_galley(ui, "Name");
@@ -800,6 +801,9 @@ fn project_tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         label_galley(ui, "Resolution");
         ui.label(egui::RichText::new(format!("{} x {}", p.texture_width, p.texture_height)).color(t::TEXT_LIGHT).size(12.5));
+        if ui.small_button("Resize...").on_hover_text("Resize the project texture (skin)").clicked() {
+            resize_req = true;
+        }
     });
     ui.horizontal(|ui| {
         label_galley(ui, "Box UV");
@@ -807,10 +811,23 @@ fn project_tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
         // keep bool round-trip
     });
     ui.label(
-        egui::RichText::new("Resolution is fixed when the project is created (use File > New CPM project to change it).")
+        egui::RichText::new("Use Resize to change the texture resolution (scale keeps UVs aligned, canvas keeps UVs).")
             .color(t::TEXT_SUBTLE)
             .size(11.0),
     );
+    if resize_req {
+        // Select the default/skin texture, then open the resize dialog.
+        let default_idx = app
+            .project
+            .textures
+            .iter()
+            .position(|t| t.name.eq_ignore_ascii_case("skin"))
+            .or(if app.project.textures.is_empty() { None } else { Some(0) });
+        if let Some(ti) = default_idx {
+            app.ui.selected_texture = Some(app.project.textures[ti].uuid.clone());
+            app.open_resize_texture_dialog();
+        }
+    }
 
     ui.add_space(8.0);
     t::section(ui, "CPM SETTINGS");
@@ -906,6 +923,21 @@ fn textures_tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
                 app.load_texture_png(&path);
             }
         }
+        let has_tex = app.selected_texture_index().is_some();
+        if t::icon_button_ex(
+            ui,
+            t::mi::PHOTO_SIZE_SELECT_LARGE,
+            &t::material(),
+            15.0,
+            "Resize texture...",
+            false,
+            has_tex,
+            28.0,
+        )
+        .clicked()
+        {
+            app.open_resize_texture_dialog();
+        }
         let can_remove = app.project.textures.len() > 1 && app.selected_texture_index().is_some();
         if t::icon_button_ex(ui, t::fa::TRASH, &t::fa(), 13.0, "Remove selected texture", false, can_remove, 28.0).clicked() {
             if let Some(i) = app.selected_texture_index() {
@@ -917,6 +949,7 @@ fn textures_tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
     let mut select: Option<String> = None;
     let mut remove: Option<usize> = None;
     let mut save_req: Option<String> = None;
+    let mut resize_req = false;
     for (i, tex) in app.project.textures.iter().enumerate() {
         let selected = app.ui.selected_texture.as_deref() == Some(tex.uuid.as_str());
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::click());
@@ -971,6 +1004,11 @@ fn textures_tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
                 select = Some(tex.uuid.clone());
                 ui.close();
             }
+            if t::menu_item(ui, "Resize Texture...", "", true).clicked() {
+                select = Some(tex.uuid.clone());
+                resize_req = true;
+                ui.close();
+            }
             if t::menu_item(ui, "Save as PNG...", "", true).clicked() {
                 save_req = Some(format!("{}.png", tex.name));
                 ui.close();
@@ -990,6 +1028,9 @@ fn textures_tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
     }
     if let Some(uuid) = select {
         app.ui.selected_texture = Some(uuid);
+    }
+    if resize_req {
+        app.open_resize_texture_dialog();
     }
     if let Some(i) = remove {
         app.remove_texture(i);

@@ -271,6 +271,21 @@ pub fn textures_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
             app.load_texture_png(&path);
         }
     }
+    let has_tex = app.selected_texture_index().is_some();
+    if t::icon_button_ex(
+        &mut child,
+        t::mi::PHOTO_SIZE_SELECT_LARGE,
+        &t::material(),
+        15.0,
+        "Resize texture...",
+        false,
+        has_tex,
+        28.0,
+    )
+    .clicked()
+    {
+        app.open_resize_texture_dialog();
+    }
     let can_remove = app.project.textures.len() > 1 && app.selected_texture_index().is_some();
     if t::icon_button_ex(&mut child, t::fa::TRASH, &t::fa(), 13.0, "Remove selected texture", false, can_remove, 28.0).clicked() {
         if let Some(i) = app.selected_texture_index() {
@@ -298,6 +313,7 @@ pub fn textures_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
     let mut select: Option<String> = None;
     let mut remove: Option<usize> = None;
     let mut save_req: Option<String> = None;
+    let mut resize_req = false;
     egui::ScrollArea::vertical()
         .id_salt("textures_left_scroll")
         .auto_shrink([false; 2])
@@ -348,6 +364,11 @@ pub fn textures_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
                         select = Some(tex.uuid.clone());
                         ui.close();
                     }
+                    if t::menu_item(ui, "Resize Texture...", "", true).clicked() {
+                        select = Some(tex.uuid.clone());
+                        resize_req = true;
+                        ui.close();
+                    }
                     if t::menu_item(ui, "Save as PNG...", "", true).clicked() {
                         save_req = Some(format!("{}.png", tex.name));
                         ui.close();
@@ -368,6 +389,9 @@ pub fn textures_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
     }
     if let Some(uuid) = select {
         app.ui.selected_texture = Some(uuid);
+    }
+    if resize_req {
+        app.open_resize_texture_dialog();
     }
     if let Some(i) = remove {
         app.remove_texture(i);
@@ -691,7 +715,7 @@ fn draw_uv_overlay(app: &RustbenchApp, painter: &egui::Painter, img_rect: &Rect,
 }
 
 /// Bresenham line between two texture pixels (inclusive).
-fn line_pixels(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
+pub(crate) fn line_pixels(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
     let mut out = Vec::new();
     let (mut x0, mut y0) = a;
     let (x1, y1) = b;

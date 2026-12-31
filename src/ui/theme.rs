@@ -77,6 +77,7 @@ pub mod mi {
     pub const FOLDER: &str = "\u{e2c7}";
     pub const SEARCH: &str = "\u{e8b6}";
     pub const FULLSCREEN: &str = "\u{e5d0}";
+    pub const PHOTO_SIZE_SELECT_LARGE: &str = "\u{e433}";
     pub const EXPAND_MORE: &str = "\u{e5cf}";
     pub const EXPAND_LESS: &str = "\u{e5ce}";
     pub const CHEVRON_RIGHT: &str = "\u{e5cc}";

@@ -10,6 +10,7 @@ pub fn show(app: &mut RustbenchApp, ctx: &egui::Context) {
     about(app, ctx);
     new_project(app, ctx);
     settings(app, ctx);
+    resize_texture(app, ctx);
     find_replace(app, ctx);
     close_confirm(app, ctx);
     warnings(app, ctx);
@@ -174,6 +175,91 @@ fn settings(app: &mut RustbenchApp, ctx: &egui::Context) {
         });
     if !open {
         app.ui.show_settings = false;
+    }
+}
+
+fn resize_texture(app: &mut RustbenchApp, ctx: &egui::Context) {
+    if !app.ui.show_resize_texture {
+        return;
+    }
+    let Some(ti) = app.selected_texture_index() else {
+        app.ui.show_resize_texture = false;
+        return;
+    };
+    let (cur_w, cur_h, name) = match app.project.textures.get(ti) {
+        Some(t) => (t.width, t.height, t.name.clone()),
+        None => {
+            app.ui.show_resize_texture = false;
+            return;
+        }
+    };
+    let mut open = true;
+    let mut apply = false;
+    let mut cancel = false;
+    egui::Window::new("Resize texture")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_min_width(360.0);
+            ui.label(
+                RichText::new(format!("Texture \"{name}\" — currently {cur_w} x {cur_h} px"))
+                    .color(t::TEXT_SUBTLE)
+                    .size(12.5),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Width").color(t::TEXT).size(12.5));
+                ui.add(egui::DragValue::new(&mut app.ui.resize_texture_w).range(1..=4096).speed(1.0));
+                ui.add_space(10.0);
+                ui.label(RichText::new("Height").color(t::TEXT).size(12.5));
+                ui.add(egui::DragValue::new(&mut app.ui.resize_texture_h).range(1..=4096).speed(1.0));
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                for (w, h, label) in [
+                    (cur_w * 2, cur_h * 2, "2x"),
+                    (cur_w.max(128), cur_h.max(128), "128+"),
+                    (512, 512, "512"),
+                    (1024, 1024, "1024"),
+                ] {
+                    let (cw, ch) = (w.min(4096).max(1), h.min(4096).max(1));
+                    if ui.small_button(label).clicked() {
+                        app.ui.resize_texture_w = cw;
+                        app.ui.resize_texture_h = ch;
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            ui.checkbox(&mut app.ui.resize_texture_scale, "Scale image pixels (keep UVs)");
+            ui.label(
+                RichText::new(if app.ui.resize_texture_scale {
+                    "Resamples the image to the new size (nearest neighbour). UVs stay the same, so the model looks identical with more pixels to paint on."
+                } else {
+                    "Changes only the canvas: existing pixels stay at the top-left, new area is transparent, UVs unchanged."
+                })
+                .color(t::TEXT_SUBTLE)
+                .size(11.5),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if t::primary_button(ui, "Resize").clicked() {
+                    apply = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+    if apply {
+        let w = app.ui.resize_texture_w.clamp(1, 4096);
+        let h = app.ui.resize_texture_h.clamp(1, 4096);
+        if app.resize_texture(ti, w, h, app.ui.resize_texture_scale) {
+            app.ui.show_resize_texture = false;
+        }
+    } else if cancel || !open {
+        app.ui.show_resize_texture = false;
     }
 }
 

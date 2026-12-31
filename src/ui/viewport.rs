@@ -4,9 +4,8 @@
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use glam::{Mat4, Vec3};
 
-use crate::app::RustbenchApp;
-use crate::model::Node;
-use crate::render::scene::{node_world, OrbitCamera};
+use crate::app::{EditTool, EditorMode, PaintTool, RustbenchApp};
+use crate::render::scene::OrbitCamera;
 use crate::ui::theme as t;
 
 pub fn show(app: &mut RustbenchApp, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -41,17 +40,68 @@ pub fn show(app: &mut RustbenchApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     }
 
-    // LMB click selects; double click focuses the selection.
-    if response.double_clicked() {
+    let modifiers = ui.input(|i| i.modifiers);
+    let primary_down = ui.input(|i| i.pointer.primary_down());
+    let paint_mode = app.mode == EditorMode::Paint;
+    let edit_mode = app.mode == EditorMode::Edit;
+    let gizmo_enabled = edit_mode && app.show_gizmo;
+
+    // ---- interactive selection gizmo (Edit mode) ---------------------------
+    if gizmo_enabled {
+        if app.gizmo_drag.is_some() {
+            if primary_down {
+                if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                    app.update_gizmo_drag(pos, modifiers.ctrl || modifiers.command);
+                }
+            }
+            if !primary_down || response.drag_stopped_by(egui::PointerButton::Primary) {
+                app.end_gizmo_drag();
+            }
+            if app.gizmo_drag.is_some() {
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+        } else if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(press) = ui.input(|i| i.pointer.press_origin()) {
+                if let Some(axis) = gizmo_hit(app, rect, press) {
+                    app.begin_gizmo_drag(app.edit_tool, axis, press, rect, modifiers.alt);
+                }
+            }
+        }
+    }
+    if gizmo_enabled && app.gizmo_drag.is_none() {
+        app.gizmo_hover = if hovered && !response.dragged() {
+            ui.input(|i| i.pointer.hover_pos()).and_then(|p| gizmo_hit(app, rect, p))
+        } else {
+            None
+        };
+    } else {
+        app.gizmo_hover = None;
+    }
+    if app.gizmo_hover.is_some() {
+        ctx.set_cursor_icon(egui::CursorIcon::Grab);
+    }
+
+    // ---- primary button actions --------------------------------------------
+    if paint_mode {
+        // Paint directly on the model: click & drag on a textured face.
+        if primary_down && (response.is_pointer_button_down_on() || response.dragged()) {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                if rect.contains(pos) && !overlay_button_at(rect, pos) {
+                    app.paint_model_at(pos, rect);
+                    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                }
+            }
+        }
+        if !primary_down {
+            app.ui.last_world_paint = None;
+        }
+    } else if response.double_clicked() {
+        // Double click focuses the selection (or the picked element).
         if let Some(center) = app.selection_world_center() {
             app.camera.target = center;
             app.bump_scene();
         } else if let Some(pos) = response.interact_pointer_pos() {
-            // Double-click on an element: focus on the picked cube.
-            let nx = (pos.x - rect.left()) / rect.width() * 2.0 - 1.0;
-            let ny = 1.0 - (pos.y - rect.top()) / rect.height() * 2.0;
-            let aspect = rect.width() / rect.height();
-            let (o, d) = app.camera.ray_ndc(nx, ny, aspect);
+            let (o, d) = app.viewport_ray(pos, rect);
             if let Some(node) = crate::render::scene::pick_target(&app.project, None, o, d, false) {
                 app.select(Some(node));
                 if let Some(center) = app.selection_world_center() {
@@ -62,14 +112,16 @@ pub fn show(app: &mut RustbenchApp, ui: &mut egui::Ui, ctx: &egui::Context) {
         }
     } else if response.clicked() {
         if let Some(pos) = response.interact_pointer_pos() {
-            let mods = ui.input(|i| i.modifiers);
-            app.click_viewport(pos, rect, mods);
+            let on_gizmo = gizmo_enabled && gizmo_hit(app, rect, pos).is_some();
+            if !on_gizmo {
+                app.click_viewport(pos, rect, modifiers);
+            }
         }
     } else if hovered && !response.dragged() {
         if let Some(pos) = response.hover_pos() {
-            // Only recompute hover when the pointer moved or state is dirty.
-            let mods = ui.input(|i| i.modifiers);
-            app.hover_viewport(pos, rect, mods);
+            if app.gizmo_hover.is_none() {
+                app.hover_viewport(pos, rect, modifiers);
+            }
         }
     }
 
@@ -95,10 +147,40 @@ pub fn show(app: &mut RustbenchApp, ui: &mut egui::Ui, ctx: &egui::Context) {
 
     // ---- selection gizmo ---------------------------------------------------
     if app.show_gizmo {
-        if app.mode != crate::app::EditorMode::Paint {
+        if app.mode == EditorMode::Edit {
             draw_selection_gizmo(app, &painter, rect);
         }
         draw_orbit_axis(&painter, rect, &app.camera);
+    }
+
+    // ---- active drag readout ------------------------------------------------
+    if let Some(drag) = &app.gizmo_drag {
+        let text = drag.label();
+        if !text.is_empty() {
+            let g = painter.layout_no_wrap(text, FontId::proportional(12.5), t::TEXT_LIGHT);
+            let size = g.size() + egui::vec2(12.0, 8.0);
+            let pointer = ui.input(|i| i.pointer.hover_pos()).unwrap_or(rect.center());
+            let mut min = pointer + egui::vec2(16.0, 16.0);
+            min.x = min.x.min(rect.right() - size.x - 4.0).max(rect.left() + 4.0);
+            min.y = min.y.min(rect.bottom() - size.y - 4.0).max(rect.top() + 4.0);
+            let bg = Rect::from_min_size(min, size);
+            painter.rect_filled(bg, CornerRadius::same(4), Color32::from_black_alpha(190));
+            painter.rect_stroke(bg, CornerRadius::same(4), Stroke::new(1.0, Color32::from_white_alpha(30)), StrokeKind::Inside);
+            painter.galley(bg.min + egui::vec2(6.0, 4.0), g, t::TEXT_LIGHT);
+        }
+    }
+
+    // ---- paint cursor (Paint mode) -----------------------------------------
+    if paint_mode {
+        let tool = app.ui.tex_tool;
+        if matches!(tool, PaintTool::Paint | PaintTool::Erase | PaintTool::Fill | PaintTool::Pick) {
+            if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                if rect.contains(pos) && !overlay_button_at(rect, pos) {
+                    painter.circle_stroke(pos, 7.0, Stroke::new(1.5, Color32::WHITE));
+                    painter.circle_stroke(pos, 8.5, Stroke::new(1.0, Color32::from_black_alpha(170)));
+                }
+            }
+        }
     }
 
     // ---- viewport overlay buttons (top-right) ------------------------------
@@ -172,24 +254,63 @@ fn draw_overlay_buttons(app: &mut RustbenchApp, ui: &mut egui::Ui, rect: Rect) {
 
 /// Pivot (world position + parent rotation basis) of the primary selection.
 fn selection_pivot(app: &RustbenchApp) -> Option<(Vec3, Mat4)> {
-    let node = app.selection.as_ref()?;
-    let anim = if app.anim_overrides.is_empty() { None } else { Some(&app.anim_overrides) };
-    let world = node_world(&app.project, node, anim);
-    let local_origin = match node {
-        Node::Cube(id) => Vec3::from_array(app.project.cube(id)?.origin),
-        Node::Group(id) => Vec3::from_array(app.project.group(id)?.origin),
-    };
-    let pivot_world = world.transform_point3(local_origin);
-    // Parent world-space rotation (identity for root nodes).
-    let parent_basis = match app.project.parent_of(node) {
-        Some(pid) => {
-            let pw = node_world(&app.project, &Node::Group(pid), anim);
-            let r = Mat4::from_mat3(glam::Mat3::from_mat4(pw));
-            r
+    app.selection_pivot()
+}
+
+/// True when the pointer is over one of the two overlay buttons at the
+/// viewport top-right corner (so painting there does not fire).
+fn overlay_button_at(rect: Rect, pos: Pos2) -> bool {
+    let right = rect.right() - 12.0;
+    let top = rect.top() + 10.0;
+    let r = Rect::from_min_size(Pos2::new(right - 60.0, top), Vec2::new(60.0, 26.0));
+    r.contains(pos)
+}
+
+/// Screen-space distance from a point to a segment.
+fn point_segment_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 < 1e-6 {
+        return (p - a).length();
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length()
+}
+
+/// Visual/hit length of the gizmo axes at the current camera distance.
+fn gizmo_len(app: &RustbenchApp) -> f32 {
+    (app.camera.distance * 0.15).clamp(8.0, 28.0) * 1.6
+}
+
+/// Hit-tests the gizmo handles at viewport-local `pos`. Returns the axis
+/// index (0..2) or 3 for the free-move center handle.
+fn gizmo_hit(app: &RustbenchApp, rect: Rect, pos: Pos2) -> Option<usize> {
+    if !matches!(app.edit_tool, EditTool::Move | EditTool::Resize | EditTool::Rotate) {
+        return None;
+    }
+    let (pivot, parent_basis) = selection_pivot(app)?;
+    let center = world_to_screen(&app.camera, pivot, rect)?;
+    if !rect.contains(center) {
+        return None;
+    }
+    let len = gizmo_len(app);
+    let basis = if app.ui.gizmo_world { Mat4::IDENTITY } else { parent_basis };
+    let mut best: Option<(usize, f32)> = None;
+    for (i, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+        let dir = basis.transform_vector3(axis).normalize_or_zero();
+        if dir == Vec3::ZERO {
+            continue;
         }
-        None => Mat4::IDENTITY,
-    };
-    Some((pivot_world, parent_basis))
+        let Some(tip) = world_to_screen(&app.camera, pivot + dir * len, rect) else { continue };
+        let d = point_segment_dist(pos, center, tip);
+        if d <= 10.0 && best.map(|(_, bd)| d < bd).unwrap_or(true) {
+            best = Some((i, d));
+        }
+    }
+    if app.edit_tool == EditTool::Move && (pos - center).length() <= 9.0 && best.is_none() {
+        return Some(3);
+    }
+    best.map(|(i, _)| i)
 }
 
 fn world_to_screen(camera: &OrbitCamera, p: Vec3, rect: Rect) -> Option<Pos2> {
@@ -200,13 +321,17 @@ fn world_to_screen(camera: &OrbitCamera, p: Vec3, rect: Rect) -> Option<Pos2> {
 }
 
 fn draw_selection_gizmo(app: &RustbenchApp, painter: &egui::Painter, rect: Rect) {
+    if !matches!(app.edit_tool, EditTool::Move | EditTool::Resize | EditTool::Rotate) {
+        return;
+    }
     let Some((pivot, parent_basis)) = selection_pivot(app) else { return };
     let Some(center) = world_to_screen(&app.camera, pivot, rect) else { return };
     if !rect.contains(center) {
         return;
     }
-    let len = (app.camera.distance * 0.15).clamp(8.0, 28.0);
+    let len = gizmo_len(app);
     let basis = if app.ui.gizmo_world { Mat4::IDENTITY } else { parent_basis };
+    let active_axis = app.gizmo_drag.as_ref().map(|d| d.axis).or(app.gizmo_hover);
     let axes = [
         (Vec3::X, t::AXIS_X, "X"),
         (Vec3::Y, t::AXIS_Y, "Y"),
@@ -237,8 +362,11 @@ fn draw_selection_gizmo(app: &RustbenchApp, painter: &egui::Painter, rect: Rect)
             continue;
         }
         let n = d / l;
+        let highlight = active_axis == Some(i);
+        let color = if highlight { Color32::WHITE } else { color };
+        let width = if highlight { 3.6 } else { 2.6 };
         let base = tip - n * 9.0;
-        clip.line_segment([center, base], Stroke::new(2.6, color));
+        clip.line_segment([center, base], Stroke::new(width, color));
         // Arrow head triangle.
         let perp = Vec2::new(-n.y, n.x);
         let head = vec![tip, base + perp * 4.2, base - perp * 4.2];
@@ -250,7 +378,12 @@ fn draw_selection_gizmo(app: &RustbenchApp, painter: &egui::Painter, rect: Rect)
 
     // Center handle.
     let sq = Rect::from_center_size(center, Vec2::splat(9.0));
-    clip.rect_filled(sq, CornerRadius::same(1), Color32::from_rgb(245, 246, 250));
+    let center_active = active_axis == Some(3);
+    clip.rect_filled(
+        sq,
+        CornerRadius::same(1),
+        if center_active { Color32::from_rgb(255, 212, 92) } else { Color32::from_rgb(245, 246, 250) },
+    );
     clip.rect_stroke(sq, CornerRadius::same(1), Stroke::new(1.0, Color32::from_rgb(30, 32, 38)), StrokeKind::Inside);
 }
 
