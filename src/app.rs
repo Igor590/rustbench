@@ -10,6 +10,7 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use glam::Vec3;
 
+use crate::anim::{ChannelValues, InterpKind, sample_channel};
 use crate::io;
 use crate::model::{
     Cube, Face, Format, Group, Node, Project, Texture, new_store_id, new_uuid, parts,
@@ -62,11 +63,13 @@ pub struct AnimPlayer {
     pub time_ms: f32,
     pub playing: bool,
     pub speed: f32,
+    /// Requests the animation list to scroll the selected row into view once.
+    pub scroll_selected: bool,
 }
 
 impl Default for AnimPlayer {
     fn default() -> Self {
-        Self { selected: None, time_ms: 0.0, playing: false, speed: 1.0 }
+        Self { selected: None, time_ms: 0.0, playing: false, speed: 1.0, scroll_selected: false }
     }
 }
 
@@ -704,6 +707,40 @@ impl RustbenchApp {
         if let Some(path) = rfd::FileDialog::new().set_file_name(&default_name).add_filter(label, &[ext]).save_file() {
             let path = ensure_extension(path, ext);
             self.save_to(&path);
+        }
+    }
+
+    /// Export dialog for the mesh/image exporters (OBJ, STL, glTF, Java
+    /// block/item, Bedrock geometry, PNG texture).
+    pub fn export_format_dialog(&mut self, fmt: crate::io::export::ExportFormat) {
+        let default_name = match fmt {
+            crate::io::export::ExportFormat::Image => {
+                let tex = self
+                    .selected_texture_index()
+                    .and_then(|i| self.project.textures.get(i))
+                    .or_else(|| self.project.default_texture())
+                    .map(|t| crate::io::export::base_stem(Path::new(&t.name)))
+                    .unwrap_or_else(|| "texture".to_string());
+                format!("{}.png", tex)
+            }
+            _ => format!("{}.{}", self.project.name, fmt.extension()),
+        };
+        let ext = fmt.extension();
+        if let Some(path) = rfd::FileDialog::new().set_file_name(&default_name).add_filter(fmt.label(), &[ext]).save_file() {
+            let path = ensure_export_ext(path, fmt);
+            self.export_format_to(&path, fmt);
+        }
+    }
+
+    /// Writes an export to `path` and reports the result in the toast line.
+    pub fn export_format_to(&mut self, path: &Path, fmt: crate::io::export::ExportFormat) {
+        let image_index = self.selected_texture_index().or(if self.project.textures.is_empty() { None } else { Some(0) });
+        match io::export::write_export(&self.project, fmt, path, image_index) {
+            Ok(()) => {
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file").to_string();
+                self.toast(format!("Exported {name}"));
+            }
+            Err(e) => self.toast(format!("Export failed: {e}")),
         }
     }
 
@@ -1772,6 +1809,38 @@ impl RustbenchApp {
         painted
     }
 
+    /// Packs every project texture into a single power-of-two atlas and remaps
+    /// cube UVs (Blockbench "Create Texture Atlas"). Undoable. Returns true on
+    /// success.
+    pub fn pack_atlas(&mut self) -> bool {
+        if self.project.textures.len() < 2 {
+            self.toast("Atlas packing needs at least 2 textures");
+            return false;
+        }
+        let backup = self.project.clone();
+        match io::atlas::pack_project_atlas(&mut self.project, 4096) {
+            Some(info) => {
+                self.undo_stack.push(backup);
+                if self.undo_stack.len() > 64 {
+                    self.undo_stack.remove(0);
+                }
+                self.redo_stack.clear();
+                self.ui.selected_texture = self.project.textures.first().map(|t| t.uuid.clone());
+                self.texture_rev += 1;
+                self.mark_dirty();
+                self.toast(format!(
+                    "Packed {} textures into a {}x{} atlas ({} cubes remapped)",
+                    info.texture_count, info.width, info.height, info.cube_count
+                ));
+                true
+            }
+            None => {
+                self.toast("Textures do not fit into a 4096 px atlas");
+                false
+            }
+        }
+    }
+
     /// Image-level operations (Image menu): flip, rotate, invert, desaturate.
     pub fn apply_texture_operation(&mut self, op: &str) -> bool {
         let Some(ti) = self.selected_texture_index() else {
@@ -1898,6 +1967,7 @@ impl RustbenchApp {
     pub fn select_animation(&mut self, index: Option<usize>) {
         self.anim.selected = index;
         self.anim.time_ms = 0.0;
+        self.anim.scroll_selected = true;
         self.ui.selected_keyframe = None;
         self.anim_rev += 1;
         self.scene_rev += 1;
@@ -1946,7 +2016,12 @@ impl RustbenchApp {
             "duration": 1000,
             "loop": true,
             "additive": false,
-            "frames": [{ "time": 0, "components": [] }],
+            "interpolator": "poly_loop",
+            "interpolateVal": true,
+            "priority": 0,
+            "mustFinish": false,
+            "hidden": false,
+            "frames": [{ "components": [] }],
         });
         self.project.cpm.animations.push((file, value));
         let last = self.project.cpm.animations.len() - 1;
@@ -1964,6 +2039,46 @@ impl RustbenchApp {
         self.select_animation(None);
         self.mark_dirty();
         self.toast("Deleted animation");
+    }
+
+    /// Interpolator kind of a CPM animation (CPM default: `poly_loop`).
+    pub fn anim_interpolator(&self, idx: usize) -> InterpKind {
+        let raw = self
+            .project
+            .cpm
+            .animations
+            .get(idx)
+            .and_then(|(_, v)| v.get("interpolator"))
+            .and_then(|v| v.as_str());
+        InterpKind::from_json(raw)
+    }
+
+    /// Updates a top-level property of a CPM animation JSON (`interpolator`,
+    /// `loop`, `additive`, `name`, `duration`), pushing an undo snapshot.
+    pub fn set_anim_property(&mut self, idx: usize, key: &str, value: serde_json::Value) {
+        let same = self
+            .project
+            .cpm
+            .animations
+            .get(idx)
+            .and_then(|(_, v)| v.get(key))
+            .map(|cur| *cur == value)
+            .unwrap_or(false);
+        if same {
+            return;
+        }
+        self.push_undo();
+        if let Some((_, v)) = self.project.cpm.animations.get_mut(idx) {
+            if let Some(o) = v.as_object_mut() {
+                o.insert(key.to_string(), value);
+            }
+        }
+        self.anim_rev += 1;
+        self.mark_dirty();
+    }
+
+    pub fn set_anim_interpolator(&mut self, idx: usize, kind: InterpKind) {
+        self.set_anim_property(idx, "interpolator", serde_json::Value::String(kind.json_name().to_string()));
     }
 
     /// Adds (or selects) a keyframe for `store_id` at the frame nearest to the
@@ -2436,6 +2551,20 @@ fn ensure_extension(path: PathBuf, ext: &str) -> PathBuf {
     }
 }
 
+fn ensure_export_ext(path: PathBuf, fmt: crate::io::export::ExportFormat) -> PathBuf {
+    let ext = fmt.extension();
+    match path.extension().and_then(|s| s.to_str()) {
+        Some(e) if e.eq_ignore_ascii_case(ext) || e.eq_ignore_ascii_case("geo.json") => path,
+        Some(_) => path.with_extension(ext),
+        None => {
+            let mut s = path.into_os_string();
+            s.push(".");
+            s.push(ext);
+            PathBuf::from(s)
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // CPM animation sampling
 // ---------------------------------------------------------------------------
@@ -2449,6 +2578,7 @@ struct RawComp {
     color: Option<[f32; 3]>,
 }
 
+/// Parses a CPM colour string ("rrggbb" hex, "0" = unset) into sRGB 0..255.
 fn parse_color(s: &str) -> Option<[f32; 3]> {
     let t = s.trim();
     if t.is_empty() {
@@ -2458,11 +2588,28 @@ fn parse_color(s: &str) -> Option<[f32; 3]> {
     if v == 0 {
         return None;
     }
-    let r = ((v >> 16) & 0xFF) as f32 / 255.0;
-    let g = ((v >> 8) & 0xFF) as f32 / 255.0;
-    let b = (v & 0xFF) as f32 / 255.0;
-    let lin = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-    Some([lin(r), lin(g), lin(b)])
+    Some([((v >> 16) & 0xFF) as f32, ((v >> 8) & 0xFF) as f32, (v & 0xFF) as f32])
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    let c = (c / 255.0).clamp(0.0, 1.0);
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn rest_color_for_store(project: &Project, store_id: i64) -> Option<[f32; 3]> {
+    let c = project.cubes.iter().find(|c| c.store_id == store_id)?;
+    let rgb = c.recolor?;
+    Some([((rgb >> 16) & 0xFF) as f32, ((rgb >> 8) & 0xFF) as f32, (rgb & 0xFF) as f32])
+}
+
+fn rest_visible_for_store(project: &Project, store_id: i64) -> bool {
+    if let Some(g) = project.groups.iter().find(|g| g.store_id == store_id) {
+        return g.visibility;
+    }
+    if let Some(c) = project.cubes.iter().find(|c| c.store_id == store_id) {
+        return c.visibility;
+    }
+    true
 }
 
 fn parse_components(frame: &serde_json::Value) -> HashMap<i64, RawComp> {
@@ -2524,33 +2671,14 @@ fn rest_pose_for_store(project: &Project, store_id: i64) -> Option<([f32; 3], [f
     None
 }
 
-fn frame_pose(project: &Project, comps: &HashMap<i64, RawComp>, additive: bool) -> HashMap<i64, AnimPose> {
-    let mut out = HashMap::new();
-    for (sid, c) in comps {
-        let Some((rest_pos, rest_rot)) = rest_pose_for_store(project, *sid) else { continue };
-        let (dpos, drot) = if additive {
-            (c.pos, c.rot)
-        } else {
-            (
-                [c.pos[0] - rest_pos[0], c.pos[1] - rest_pos[1], c.pos[2] - rest_pos[2]],
-                [c.rot[0] - rest_rot[0], c.rot[1] - rest_rot[1], c.rot[2] - rest_rot[2]],
-            )
-        };
-        out.insert(
-            *sid,
-            AnimPose {
-                pos_delta: [-dpos[0], -dpos[1], dpos[2]],
-                rot_delta: [-drot[0], -drot[1], drot[2]],
-                scale: c.scale,
-                visible: c.show,
-                color: c.color,
-            },
-        );
-    }
-    out
-}
-
 /// Samples a CPM animation JSON at `time_ms` and returns Blockbench-space poses.
+///
+/// Mirrors CPM's runtime (`Animation` + `InterpolatorChannel`): every channel
+/// is sampled over the whole per-frame array through the animation's
+/// `interpolator` (default `poly_loop`), rotations are converted to radians
+/// and unwrapped so turns take the short way around, visibility is evaluated
+/// at `floor(step)`, and missing components fall back to the element rest pose
+/// (absolute animations) or channel defaults (additive animations).
 pub fn sample_cpm_animation(project: &Project, anim: &serde_json::Value, time_ms: f32) -> AnimOverrides {
     let duration = anim.get("duration").and_then(|v| v.as_f64()).unwrap_or(1000.0).max(1.0) as f32;
     let additive = anim.get("additive").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2560,57 +2688,97 @@ pub fn sample_cpm_animation(project: &Project, anim: &serde_json::Value, time_ms
         return HashMap::new();
     }
     let n = frames.len();
+    let kind = InterpKind::from_json(anim.get("interpolator").and_then(|v| v.as_str()));
     let t = if looping { time_ms.rem_euclid(duration) } else { time_ms.clamp(0.0, duration) };
-    let fpos = t / duration * n as f32;
-    let i0 = (fpos.floor() as usize).min(n - 1);
-    let i1 = if looping { (i0 + 1) % n } else { (i0 + 1).min(n - 1) };
-    let frac = if i0 == i1 { 0.0 } else { (fpos - i0 as f32).clamp(0.0, 1.0) };
-    let p0 = frame_pose(project, &parse_components(&frames[i0]), additive);
-    let p1 = frame_pose(project, &parse_components(&frames[i1]), additive);
-    let mut out = HashMap::new();
-    let lerp = |a: f32, b: f32| a + (b - a) * frac;
-    for (sid, a) in &p0 {
-        match p1.get(sid) {
-            Some(b) => {
-                out.insert(
-                    *sid,
-                    AnimPose {
-                        pos_delta: [lerp(a.pos_delta[0], b.pos_delta[0]), lerp(a.pos_delta[1], b.pos_delta[1]), lerp(a.pos_delta[2], b.pos_delta[2])],
-                        rot_delta: [lerp(a.rot_delta[0], b.rot_delta[0]), lerp(a.rot_delta[1], b.rot_delta[1]), lerp(a.rot_delta[2], b.rot_delta[2])],
-                        scale: [lerp(a.scale[0], b.scale[0]), lerp(a.scale[1], b.scale[1]), lerp(a.scale[2], b.scale[2])],
-                        visible: a.visible,
-                        color: a.color.or(b.color),
-                    },
-                );
-            }
-            None => {
-                // Element disappears in the next frame: fade deltas back to rest.
-                out.insert(
-                    *sid,
-                    AnimPose {
-                        pos_delta: [lerp(a.pos_delta[0], 0.0), lerp(a.pos_delta[1], 0.0), lerp(a.pos_delta[2], 0.0)],
-                        rot_delta: [lerp(a.rot_delta[0], 0.0), lerp(a.rot_delta[1], 0.0), lerp(a.rot_delta[2], 0.0)],
-                        scale: [lerp(a.scale[0], 1.0), lerp(a.scale[1], 1.0), lerp(a.scale[2], 1.0)],
-                        visible: a.visible,
-                        color: a.color,
-                    },
-                );
+    let step = (t / duration * n as f32) as f64;
+    // CPM reads visibility at `(int) step`; clamp the exact end of a one-shot.
+    let vis_idx = (step.floor() as usize).min(n - 1);
+
+    let parsed: Vec<HashMap<i64, RawComp>> = frames.iter().map(parse_components).collect();
+    let mut ids: Vec<i64> = Vec::new();
+    for map in &parsed {
+        for sid in map.keys() {
+            if !ids.contains(sid) {
+                ids.push(*sid);
             }
         }
     }
-    for (sid, b) in &p1 {
-        if !p0.contains_key(sid) {
-            out.insert(
-                *sid,
-                AnimPose {
-                    pos_delta: [lerp(0.0, b.pos_delta[0]), lerp(0.0, b.pos_delta[1]), lerp(0.0, b.pos_delta[2])],
-                    rot_delta: [lerp(0.0, b.rot_delta[0]), lerp(0.0, b.rot_delta[1]), lerp(0.0, b.rot_delta[2])],
-                    scale: [lerp(1.0, b.scale[0]), lerp(1.0, b.scale[1]), lerp(1.0, b.scale[2])],
-                    visible: b.visible,
-                    color: b.color,
-                },
-            );
+    ids.sort_unstable();
+
+    let mut out = HashMap::new();
+    for sid in ids {
+        let Some((rest_pos, rest_rot)) = rest_pose_for_store(project, sid) else { continue };
+        // CPM `AnimFrame.toArray` fallback for frames without the component.
+        let def_pos = if additive { [0.0f32; 3] } else { rest_pos };
+        let def_rot = if additive { [0.0f32; 3] } else { rest_rot };
+        let rest_vis = rest_visible_for_store(project, sid);
+        let mut pos: [Vec<f64>; 3] = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
+        let mut rot: [Vec<f64>; 3] = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
+        let mut scl: [Vec<f64>; 3] = [vec![1.0; n], vec![1.0; n], vec![1.0; n]];
+        let mut vis = vec![rest_vis; n];
+        let mut any_color = false;
+        for (fi, map) in parsed.iter().enumerate() {
+            match map.get(&sid) {
+                Some(c) => {
+                    for k in 0..3 {
+                        pos[k][fi] = c.pos[k] as f64;
+                        rot[k][fi] = c.rot[k] as f64;
+                        scl[k][fi] = c.scale[k] as f64;
+                    }
+                    vis[fi] = c.show;
+                    any_color |= c.color.is_some();
+                }
+                None => {
+                    for k in 0..3 {
+                        pos[k][fi] = def_pos[k] as f64;
+                        rot[k][fi] = def_rot[k] as f64;
+                    }
+                }
+            }
         }
+        let mut sp = [0.0f32; 3];
+        let mut sr = [0.0f32; 3];
+        let mut ss = [0.0f32; 3];
+        for k in 0..3 {
+            sp[k] = sample_channel(&ChannelValues::Plain(pos[k].clone()), kind, step) as f32;
+            sr[k] = sample_channel(&ChannelValues::Rotation(rot[k].clone()), kind, step) as f32;
+            ss[k] = sample_channel(&ChannelValues::Plain(scl[k].clone()), kind, step) as f32;
+        }
+        let (dpos, drot) = if additive {
+            (sp, sr)
+        } else {
+            (
+                [sp[0] - rest_pos[0], sp[1] - rest_pos[1], sp[2] - rest_pos[2]],
+                [sr[0] - rest_rot[0], sr[1] - rest_rot[1], sr[2] - rest_rot[2]],
+            )
+        };
+        let color = if any_color {
+            let rest_rgb = rest_color_for_store(project, sid).unwrap_or([255.0, 255.0, 255.0]);
+            let mut rgb = [0.0f32; 3];
+            for k in 0..3 {
+                let arr: Vec<f64> = (0..n)
+                    .map(|fi| match parsed[fi].get(&sid).and_then(|c| c.color) {
+                        Some(c) => c[k] as f64,
+                        None if additive => 0.0,
+                        None => rest_rgb[k] as f64,
+                    })
+                    .collect();
+                rgb[k] = (sample_channel(&ChannelValues::Plain(arr), kind, step) as f32).clamp(0.0, 255.0);
+            }
+            Some([srgb_to_linear(rgb[0]), srgb_to_linear(rgb[1]), srgb_to_linear(rgb[2])])
+        } else {
+            None
+        };
+        out.insert(
+            sid,
+            AnimPose {
+                pos_delta: [-dpos[0], -dpos[1], dpos[2]],
+                rot_delta: [-drot[0], -drot[1], drot[2]],
+                scale: ss,
+                visible: vis[vis_idx],
+                color,
+            },
+        );
     }
     out
 }

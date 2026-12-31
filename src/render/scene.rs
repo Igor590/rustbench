@@ -383,6 +383,83 @@ impl<'a> UvSizes<'a> {
     }
 }
 
+/// Appends the CPM extrude slab for a cube: textured front/back faces plus
+/// four walls that stretch the edge texels of the texture rect across the
+/// thickness (`BoxRender.ExtrudedMesh`). Texture rect coordinates are in UV
+/// pixels; `b` is `[x0, y0, z0, x1, y1, z1]`.
+#[allow(clippy::too_many_arguments)]
+fn push_extruded_slab(
+    acc: &mut MeshBuffers,
+    world: Mat4,
+    b: [f32; 6],
+    tx0: f32,
+    ty0: f32,
+    tx1: f32,
+    ty1: f32,
+    pw: f32,
+    ph: f32,
+    tint: [f32; 3],
+    flags: [f32; 4],
+) {
+    let [x0, y0, z0, x1, y1, z1] = b;
+    let rot_part = Mat3::from_mat4(world);
+    let mut emit = |positions: [[f32; 3]; 4], uv_px: [[f32; 2]; 4], normal_local: Vec3| {
+        let n = (rot_part * normal_local).normalize_or_zero();
+        let mut verts = [Vertex { pos: [0.0; 3], normal: [0.0; 3], uv: [0.0; 2], color: [1.0; 4], flags }; 4];
+        for k in 0..4 {
+            let p = world.transform_point3(Vec3::from_array(positions[k]));
+            verts[k] = Vertex {
+                pos: p.to_array(),
+                normal: n.to_array(),
+                uv: [uv_px[k][0] / pw, uv_px[k][1] / ph],
+                color: [tint[0], tint[1], tint[2], 1.0],
+                flags,
+            };
+        }
+        acc.push_quad(verts);
+    };
+    // Front (south, +Z): image as authored, upright.
+    emit(
+        [[x0, y1, z1], [x1, y1, z1], [x0, y0, z1], [x1, y0, z1]],
+        [[tx0, ty0], [tx1, ty0], [tx0, ty1], [tx1, ty1]],
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    // Back (north, -Z): mirrored horizontally.
+    emit(
+        [[x1, y1, z0], [x0, y1, z0], [x1, y0, z0], [x0, y0, z0]],
+        [[tx1, ty0], [tx0, ty0], [tx1, ty1], [tx0, ty1]],
+        Vec3::new(0.0, 0.0, -1.0),
+    );
+    let col_l = tx0 + 0.5;
+    let col_r = (tx1 - 0.5).max(col_l);
+    let row_t = ty0 + 0.5;
+    let row_b = (ty1 - 0.5).max(row_t);
+    // West wall (x0, -X): left texture column stretched across the depth.
+    emit(
+        [[x0, y1, z0], [x0, y1, z1], [x0, y0, z0], [x0, y0, z1]],
+        [[col_l, ty0], [col_l, ty0], [col_l, ty1], [col_l, ty1]],
+        Vec3::new(-1.0, 0.0, 0.0),
+    );
+    // East wall (x1, +X): right texture column.
+    emit(
+        [[x1, y1, z1], [x1, y1, z0], [x1, y0, z1], [x1, y0, z0]],
+        [[col_r, ty0], [col_r, ty0], [col_r, ty1], [col_r, ty1]],
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    // Up wall (y1, +Y): top texture row stretched across the depth.
+    emit(
+        [[x0, y1, z0], [x1, y1, z0], [x0, y1, z1], [x1, y1, z1]],
+        [[tx0, row_t], [tx1, row_t], [tx0, row_t], [tx1, row_t]],
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    // Down wall (y0, -Y): bottom texture row.
+    emit(
+        [[x0, y0, z1], [x1, y0, z1], [x0, y0, z0], [x1, y0, z0]],
+        [[tx0, row_b], [tx1, row_b], [tx0, row_b], [tx1, row_b]],
+        Vec3::new(0.0, -1.0, 0.0),
+    );
+}
+
 /// Appends the six faces of a cube (already positioned in local space around
 /// its origin) into `acc`.
 #[allow(clippy::too_many_arguments)]
@@ -432,17 +509,45 @@ fn push_cube_geometry(
 
     let uvs = cube.effective_uvs();
     let color_cube = cube.is_color_cube();
-    let recolor_active = cube.recolor.is_some() || (color_cube && cube.cpm_has_texture == false);
     let anim_color = anim_pose.and_then(|p| p.color);
     let tint_lin: [f32; 3] = match (anim_color, cube.recolor) {
         (Some(c), _) => c,
         (None, Some(rgb)) => rgb_hex_to_linear(rgb),
         (None, None) => [1.0, 1.0, 1.0],
     };
-    let _ = recolor_active;
     let color_only = color_cube && (cube.recolor.is_some() || anim_color.is_some());
     let flags = [if cube.glow { 1.0 } else { 0.0 }, if cube.shade { 1.0 } else { 0.0 }, 0.0, 0.0];
     let rot_part = Mat3::from_mat4(world);
+
+    // CPM extrude effect: the cube becomes a texture slab whose front face
+    // shows the 2D texture and whose four side walls stretch the adjacent
+    // edge texels across the slab thickness (CPM `BoxRender.ExtrudedMesh`).
+    if cube.extrude && !color_only {
+        if let Some((u, v, ts)) = cube.extrude_data {
+            let ts = ts.abs() as f32;
+            if ts > 0.0 {
+                let main_tex = FACE_ORDER
+                    .iter()
+                    .filter(|fi| cube.faces[**fi].enabled)
+                    .find_map(|fi| cube.faces[*fi].texture.clone());
+                if let Some(tex) = main_tex.as_deref().and_then(|id| uv_sizes.project.texture(id)) {
+                    acc.set_texture(Some(&tex.uuid));
+                    // The extrude rect lives in texture-file pixel space.
+                    let (pw, ph) = (tex.width.max(1) as f32, tex.height.max(1) as f32);
+                    let dx = ((x1 - x0).abs() * ts).ceil().max(1.0);
+                    let dy = ((y1 - y0).abs() * ts).ceil().max(1.0);
+                    let tx0 = u as f32 * ts;
+                    let ty0 = v as f32 * ts;
+                    let tx1 = tx0 + dx;
+                    let ty1 = ty0 + dy;
+                    push_extruded_slab(
+                        acc, world, [x0, y0, z0, x1, y1, z1], tx0, ty0, tx1, ty1, pw, ph, tint_lin, flags,
+                    );
+                    return;
+                }
+            }
+        }
+    }
 
     for (slot, face_idx) in FACE_ORDER.iter().enumerate() {
         let face = &cube.faces[*face_idx];
@@ -585,6 +690,41 @@ pub fn build_scene_mesh(
     }
     mesh.stats.build_us = t0.elapsed().as_micros();
     mesh
+}
+
+/// True when `node` and every ancestor group carry the `export` flag.
+pub fn node_exported(project: &Project, node: &Node) -> bool {
+    let mut cur = node.clone();
+    loop {
+        let ok = match &cur {
+            Node::Cube(id) => project.cube(id).map(|c| c.export).unwrap_or(false),
+            Node::Group(id) => project.group(id).map(|g| g.export).unwrap_or(false),
+        };
+        if !ok {
+            return false;
+        }
+        match project.parent_of(&cur) {
+            Some(pid) => cur = Node::Group(pid),
+            None => return true,
+        }
+    }
+}
+
+/// Collects the rest-pose geometry of every export-enabled cube into texture
+/// batches. Used by the mesh exporters so they share the viewport's UV,
+/// rotation and extrude math. Visibility (eye) and selection are ignored.
+pub fn build_export_buffers(project: &Project) -> MeshBuffers {
+    let mut out = MeshBuffers::default();
+    let uv_sizes = UvSizes { project };
+    for cube in &project.cubes {
+        let node = Node::Cube(cube.uuid.clone());
+        if !node_exported(project, &node) {
+            continue;
+        }
+        let world = node_world(project, &node, None);
+        push_cube_geometry(&mut out, cube, world, None, &uv_sizes);
+    }
+    out
 }
 
 fn push_line(out: &mut Vec<LineVertex>, a: Vec3, b: Vec3, color: [f32; 4]) {

@@ -164,7 +164,7 @@ fn assert_clean(label: &str, diffs: Vec<String>) {
 
 #[test]
 fn cpm_roundtrip_preserves_geometry_and_effects() {
-    for name in ["claude_teste1.cpmproject", "claude_teste2.cpmproject", "red_base.cpmproject"] {
+    for name in ["ezy_model.cpmproject", "red_base.cpmproject"] {
         let bytes = fixture(name);
         let a = io::cpm::import_cpmproject(&bytes, "a").expect("import original");
         let (zip, warnings) = io::cpm::export_cpmproject(&a.project);
@@ -187,7 +187,7 @@ fn cpm_roundtrip_preserves_geometry_and_effects() {
 
 #[test]
 fn cpm_to_bbmodel_to_cpm_roundtrip() {
-    for name in ["claude_teste1.cpmproject", "claude_teste2.cpmproject", "red_base.cpmproject"] {
+    for name in ["ezy_model.cpmproject", "red_base.cpmproject"] {
         let bytes = fixture(name);
         let a = io::cpm::import_cpmproject(&bytes, "a").expect("import original");
         let text = io::bbmodel::export_bbmodel(&a.project).expect("export bbmodel");
@@ -248,7 +248,7 @@ fn red_base_fixture_preserves_all_cubes() {
 
 #[test]
 fn exported_zip_layout_matches_cpm() {
-    let bytes = fixture("claude_teste1.cpmproject");
+    let bytes = fixture("ezy_model.cpmproject");
     let a = io::cpm::import_cpmproject(&bytes, "a").expect("import original");
     let (zip, _) = io::cpm::export_cpmproject(&a.project);
     let mut ar = zip::ZipArchive::new(std::io::Cursor::new(zip)).expect("valid zip");
@@ -265,13 +265,64 @@ fn exported_zip_layout_matches_cpm() {
     for key in ["version", "elements", "skinType", "scaling", "hideHeadIfSkull", "removeArmorOffset", "scalingEx", "firstPersonHand", "removeBedOffset", "enableInvisGlow", "textures", "skinSize"] {
         assert!(v.get(key).is_some(), "config.json missing key {key}");
     }
-    assert_eq!(v["skinSize"]["x"], 128);
-    assert_eq!(v["skinSize"]["y"], 128);
+    assert_eq!(v["skinSize"]["x"], 4096);
+    assert_eq!(v["skinSize"]["y"], 4096);
     let els = v["elements"].as_array().expect("elements");
     assert_eq!(els.len(), 6);
     assert_eq!(els[0]["id"], "head");
     assert_eq!(els[0]["show"], false);
     assert_eq!(els[0]["showInEditor"], true);
+}
+
+#[test]
+fn ezy_model_fixture_preserves_geometry_animations_and_effects() {
+    let bytes = fixture("ezy_model.cpmproject");
+    let res = io::cpm::import_cpmproject(&bytes, "ezy_Model").expect("import ezy model");
+    assert!(res.warnings.is_empty(), "unexpected warnings: {:?}", res.warnings);
+    let p = &res.project;
+    assert_eq!(p.cubes.len(), 100);
+    assert_eq!(p.groups.len(), 106);
+    assert_eq!(p.root.len(), 6);
+    assert_eq!((p.texture_width, p.texture_height), (4096, 4096));
+    assert_eq!(p.textures.len(), 1);
+    let tex = &p.textures[0];
+    assert_eq!((tex.width, tex.height), (512, 512));
+    assert_eq!((tex.uv_width, tex.uv_height), (4096, 4096));
+    // All 14 animation files parse, including the one whose JSON contains a
+    // legacy single-byte accented character in the layer name.
+    assert_eq!(p.cpm.animations.len(), 14);
+    let names: Vec<&str> = p
+        .cpm
+        .animations
+        .iter()
+        .filter_map(|(_, v)| v.get("name").and_then(|n| n.as_str()))
+        .collect();
+    assert!(names.contains(&"p"));
+    assert!(names.contains(&"respirar"));
+    assert!(names.iter().any(|n| n.contains("Cabe")), "layer animation name decoded: {names:?}");
+    let biggest = p
+        .cpm
+        .animations
+        .iter()
+        .max_by_key(|(_, v)| v.get("frames").and_then(|f| f.as_array()).map(|a| a.len()).unwrap_or(0))
+        .expect("animations");
+    assert_eq!(biggest.1["frames"].as_array().map(|a| a.len()), Some(54));
+    // CPM effects used by this model survive import.
+    assert_eq!(p.cubes.iter().filter(|c| c.glow).count(), 2);
+    assert_eq!(p.cubes.iter().filter(|c| c.recolor.is_some()).count(), 3);
+    assert_eq!(p.groups.iter().filter(|g| g.item_renderer.is_some()).count(), 3);
+    assert_eq!(p.cubes.iter().filter(|c| !c.box_uv).count(), 100);
+    let roots: Vec<&str> = p
+        .root
+        .iter()
+        .filter_map(|n| match n {
+            Node::Group(id) => p.group(id).map(|g| g.name.as_str()),
+            Node::Cube(_) => None,
+        })
+        .collect();
+    assert_eq!(roots, vec!["head", "body", "left_arm", "right_arm", "left_leg", "right_leg"]);
+    let unique: std::collections::HashSet<&str> = p.cubes.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(unique.len(), p.cubes.len(), "cube names must be unique after import");
 }
 
 #[test]

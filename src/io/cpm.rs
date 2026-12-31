@@ -88,16 +88,66 @@ struct ImportCtx<'a> {
     project: Project,
     warnings: Vec<String>,
     group_names: std::collections::HashMap<String, u32>,
+    used_group_names: std::collections::HashSet<String>,
     pending_copy: Vec<(String, i64, Map<String, Value>)>,
     sheet_of_root: &'a str,
     sheet_tex: Option<String>,
 }
 
 fn unique_group_name(ctx: &mut ImportCtx, name: &str) -> String {
-    let c = ctx.group_names.entry(name.to_string()).or_insert(0);
-    let d = *c;
-    *c += 1;
-    if d > 0 { format!("{name}{d}") } else { name.to_string() }
+    if ctx.used_group_names.insert(name.to_string()) {
+        return name.to_string();
+    }
+    // Suffix candidates must also avoid literal names that already exist
+    // (`pupila`, `pupila` -> `pupila1`, then a literal `pupila1` must not
+    // collide), otherwise the exported project has duplicate names and a
+    // re-import is not idempotent.
+    let mut n = *ctx.group_names.get(name).unwrap_or(&1);
+    loop {
+        let candidate = format!("{name}{n}");
+        n += 1;
+        if ctx.used_group_names.insert(candidate.clone()) {
+            ctx.group_names.insert(name.to_string(), n);
+            return candidate;
+        }
+    }
+}
+
+/// Decodes text that mixes valid UTF-8 sequences with stray legacy
+/// single-byte characters (CPM for Windows writes player-made names with the
+/// platform charset, e.g. a lone `0xE7` for `c`-cedilla inside a `.json`).
+fn decode_mixed_utf8_latin1(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len());
+    let mut rest = data;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(s) => {
+                out.push_str(s);
+                break;
+            }
+            Err(e) => {
+                let good = e.valid_up_to();
+                if let Ok(s) = std::str::from_utf8(&rest[..good]) {
+                    out.push_str(s);
+                }
+                let bad = e.error_len().unwrap_or(rest.len() - good);
+                for &b in &rest[good..good + bad] {
+                    out.push(b as char);
+                }
+                rest = &rest[good + bad..];
+            }
+        }
+    }
+    out
+}
+
+/// Parses a JSON file written by CPM, retrying after a lenient charset decode
+/// when the bytes are not valid UTF-8.
+fn parse_json_lenient(data: &[u8]) -> Result<Value, serde_json::Error> {
+    match serde_json::from_slice::<Value>(data) {
+        Ok(v) => Ok(v),
+        Err(first) => serde_json::from_str(&decode_mixed_utf8_latin1(data)).map_err(|_| first),
+    }
 }
 
 /// Imports a `.cpmproject` (zip archive). Mirrors `BlockbenchImport`.
@@ -138,12 +188,12 @@ pub fn import_cpmproject(bytes: &[u8], name_hint: &str) -> Result<LoadedProject>
     project.cpm.first_person_hand = cfg.get("firstPersonHand").cloned();
     project.cpm.textures_section = cfg.get("textures").cloned();
     if let Some(d) = files.get("description.json") {
-        if let Ok(v) = serde_json::from_slice::<Value>(d) {
+        if let Ok(v) = parse_json_lenient(d) {
             project.cpm.description = Some(v);
         }
     }
     if let Some(d) = files.get("anim_enc.json") {
-        if let Ok(v) = serde_json::from_slice::<Value>(d) {
+        if let Ok(v) = parse_json_lenient(d) {
             project.cpm.anim_enc = Some(v);
         }
     }
@@ -188,7 +238,7 @@ pub fn import_cpmproject(bytes: &[u8], name_hint: &str) -> Result<LoadedProject>
     for (name, data) in &files {
         if let Some(rest) = name.strip_prefix("animations/") {
             if rest.ends_with(".json") {
-                match serde_json::from_slice::<Value>(data) {
+                match parse_json_lenient(data) {
                     Ok(v) => project.cpm.animations.push((rest.to_string(), v)),
                     Err(e) => warnings.push(format!("Failed to parse animation {rest}: {e}")),
                 }
@@ -249,6 +299,7 @@ pub fn import_cpmproject(bytes: &[u8], name_hint: &str) -> Result<LoadedProject>
         project,
         warnings,
         group_names: Default::default(),
+        used_group_names: Default::default(),
         pending_copy: Vec::new(),
         sheet_of_root: "skin",
         sheet_tex: None,

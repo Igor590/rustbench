@@ -9,12 +9,7 @@ fixture = "tests/fixtures/red_base.cpmproject"
 [[units]]
 cargo_root = "."
 test = "cpm_roundtrip::cpm_roundtrip_preserves_geometry_and_effects"
-fixture = "tests/fixtures/claude_teste1.cpmproject"
-
-[[units]]
-cargo_root = "."
-test = "cpm_roundtrip::cpm_roundtrip_preserves_geometry_and_effects"
-fixture = "tests/fixtures/claude_teste2.cpmproject"
+fixture = "tests/fixtures/ezy_model.cpmproject"
 
 [[units]]
 cargo_root = "."
@@ -23,18 +18,23 @@ fixture = "tests/fixtures/red_base.cpmproject"
 
 [[units]]
 cargo_root = "."
+test = "cpm_roundtrip::ezy_model_fixture_preserves_geometry_animations_and_effects"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
 test = "cpm_roundtrip::cpm_to_bbmodel_to_cpm_roundtrip"
 fixture = "tests/fixtures/red_base.cpmproject"
 
 [[units]]
 cargo_root = "."
 test = "cpm_roundtrip::cpm_to_bbmodel_to_cpm_roundtrip"
-fixture = "tests/fixtures/claude_teste1.cpmproject"
+fixture = "tests/fixtures/ezy_model.cpmproject"
 
 [[units]]
 cargo_root = "."
 test = "cpm_roundtrip::exported_zip_layout_matches_cpm"
-fixture = "tests/fixtures/claude_teste1.cpmproject"
+fixture = "tests/fixtures/ezy_model.cpmproject"
 
 [[units]]
 cargo_root = "."
@@ -49,17 +49,82 @@ fixture = "tests/fixtures/red_base.cpmproject"
 [[units]]
 cargo_root = "."
 test = "render_scene::head_cube_vertices_are_not_collapsed_to_origin"
-fixture = "tests/fixtures/claude_teste1.cpmproject"
+fixture = "tests/fixtures/ezy_model.cpmproject"
 
 [[units]]
 cargo_root = "."
 test = "render_scene::picking_hits_front_of_head_and_misses_empty_space"
-fixture = "tests/fixtures/claude_teste1.cpmproject"
+fixture = "tests/fixtures/ezy_model.cpmproject"
 
 [[units]]
 cargo_root = "."
 test = "render_scene::additive_animation_sampling_uses_cpm_to_blockbench_signs"
-fixture = "tests/fixtures/claude_teste1.cpmproject"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::interpolators_match_cpm_kernels"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::trig_interpolators_follow_sine_easing"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::no_interpolate_steps_and_wraps_like_cpm"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::spline_interpolators_pass_through_frames_and_wrap"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::rotation_channels_unwrap_and_take_the_short_way"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::sampled_animation_respects_interpolator_field"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::extrude_cube_renders_six_quad_slab_with_edge_uvs"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::extrude_uses_texture_pixel_size_not_uv_resolution"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::export_buffers_respect_export_flag_and_extrude"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::mesh_exporters_produce_consistent_files"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::exporters_handle_ezy_fixture_and_format_parsing"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::atlas_plan_shelf_packs_into_power_of_two"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "parity::atlas_packing_blits_pixels_and_remaps_box_and_face_uvs"
+fixture = "tests/fixtures/ezy_model.cpmproject"
 
 [[units]]
 cargo_root = "."
@@ -114,11 +179,21 @@ fixture = "tests/fixtures/red_base.cpmproject"
 [[units]]
 cargo_root = "."
 test = "editing::animation_keyframe_add_edit_remove_and_frames"
-fixture = "tests/fixtures/claude_teste1.cpmproject"
+fixture = "tests/fixtures/ezy_model.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::animation_interpolator_can_be_read_and_changed_with_undo"
+fixture = "tests/fixtures/ezy_model.cpmproject"
 
 [[units]]
 cargo_root = "."
 test = "editing::animation_create_and_delete"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::pack_atlas_is_undoable_and_requires_two_textures"
 fixture = "tests/fixtures/red_base.cpmproject"
 
 [[units]]
@@ -133,6 +208,6 @@ fixture = "tests/fixtures/red_base.cpmproject"
 
 [ui]
 enabled = true
-original = "docs/screenshots"
-port = "docs/screenshots"
+original = "docs/screenshots/ezy"
+port = "docs/screenshots/ezy"
 states = ["editor.png", "paint.png", "animate.png", "project.png", "textures.png"]

@@ -763,6 +763,9 @@ fn paint_tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
             app.apply_texture_operation("clear");
         }
     });
+    if app.project.textures.len() >= 2 && ui.button("Pack Atlas (merge all textures)").clicked() {
+        app.pack_atlas();
+    }
     ui.add_space(4.0);
     ui.label(
         egui::RichText::new("Left click paints, Alt picks a color, Shift draws straight lines. Mirror painting mirrors across the texture center.")

@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, UiBuilder, Vec2};
 
+use crate::anim::InterpKind;
 use crate::app::{EditorMode, RustbenchApp};
 use crate::model::{Node, Project};
 use crate::ui::theme as t;
@@ -16,18 +17,34 @@ pub struct AnimInfo {
     pub additive: bool,
 }
 
+/// Human-readable fallback name for CPM animation files without a `name`
+/// field: strips the `v_` / `v_global_` prefix and the trailing UUID.
+pub fn clean_file_stem(file: &str) -> String {
+    let stem = file.rsplit('/').next().unwrap_or(file);
+    let stem = stem.strip_suffix(".json").unwrap_or(stem);
+    let stem = stem.trim_start_matches("v_global_").trim_start_matches("v_");
+    let stem = if let Some((head, _)) = stem.split_once("__") {
+        head
+    } else if let Some((head, tail)) = stem.rsplit_once('_') {
+        if tail.len() == 36 && tail.matches('-').count() == 4 {
+            head
+        } else {
+            stem
+        }
+    } else {
+        stem
+    };
+    let out = stem.trim_end_matches('_');
+    if out.is_empty() { stem.trim_end_matches('_').to_string() } else { out.to_string() }
+}
+
 pub fn describe(file: &str, v: &serde_json::Value) -> AnimInfo {
     let name = v
         .get("name")
         .and_then(|n| n.as_str())
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
-        .unwrap_or_else(|| {
-            let stem = file.rsplit('/').next().unwrap_or(file);
-            let stem = stem.strip_suffix(".json").unwrap_or(stem);
-            let stem = stem.trim_start_matches("v_global_").trim_start_matches("v_");
-            stem.trim_end_matches('_').to_string()
-        });
+        .unwrap_or_else(|| clean_file_stem(file));
     AnimInfo {
         name,
         file: file.to_string(),
@@ -178,10 +195,43 @@ pub fn tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
                     // speed affects playback only
                 }
             });
+            // CPM animation settings, written back into the animation JSON.
+            let mut looping = info.looping;
+            let mut additive = info.additive;
+            let mut changed: Vec<(&str, serde_json::Value)> = Vec::new();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if ui.checkbox(&mut looping, "Loop").changed() {
+                    changed.push(("loop", serde_json::Value::Bool(looping)));
+                }
+                if ui.checkbox(&mut additive, "Additive").changed() {
+                    changed.push(("additive", serde_json::Value::Bool(additive)));
+                }
+            });
+            let cur_kind = app.anim_interpolator(idx);
+            egui::ComboBox::from_id_salt("anim_interp_combo")
+                .width(ui.available_width().min(236.0))
+                .selected_text(cur_kind.label())
+                .show_ui(ui, |ui| {
+                    for k in InterpKind::ALL {
+                        if ui.selectable_label(cur_kind == k, k.label()).clicked() && k != cur_kind {
+                            changed.push(("interpolator", serde_json::Value::String(k.json_name().to_string())));
+                        }
+                    }
+                });
+            ui.label(
+                egui::RichText::new("Interpolator: CPM samples every channel across all frames (spline, linear, trigonometric or step).")
+                    .color(t::TEXT_SUBTLE)
+                    .size(10.5),
+            );
+            ui.add_space(2.0);
             let mut time = app.anim.time_ms.clamp(0.0, info.duration);
             if ui.add(egui::Slider::new(&mut time, 0.0..=info.duration).show_value(false)).changed() {
                 app.anim.time_ms = time;
                 app.anim_rev += 1;
+            }
+            for (key, val) in changed {
+                app.set_anim_property(idx, key, val);
             }
             ui.label(
                 egui::RichText::new(format!("{:.0} / {:.0} ms", app.anim.time_ms, info.duration))
@@ -303,6 +353,10 @@ pub fn animations_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
                 );
                 if resp.clicked() {
                     select = Some(if selected { None } else { Some(i) });
+                }
+                if selected && app.anim.scroll_selected {
+                    ui.scroll_to_rect(rect, Some(Align::Center));
+                    app.anim.scroll_selected = false;
                 }
                 resp.context_menu(|ui| {
                     if t::menu_item(ui, "Delete animation", "", true).clicked() {

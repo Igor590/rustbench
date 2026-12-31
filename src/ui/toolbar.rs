@@ -267,7 +267,7 @@ fn file_menu(ui: &mut egui::Ui, app: &mut RustbenchApp) {
         }
         sep(ui);
         let _ = t::menu_item(ui, "Java Block/Item Model", "", false);
-        let _ = t::menu_item(ui, "OBJ Model", "", false);
+        let _ = t::menu_item(ui, "Bedrock Geometry", "", false);
     });
     submenu(ui, "Export", |ui| {
         if mi(ui, "Export CPM Project (.cpmproject)...", "", true) {
@@ -277,12 +277,16 @@ fn file_menu(ui: &mut egui::Ui, app: &mut RustbenchApp) {
             app.export_as_dialog("bbmodel");
         }
         sep(ui);
+        for fmt in crate::io::export::ExportFormat::ALL {
+            let label = format!("Export {} (.{})...", fmt.label(), fmt.extension());
+            if mi(ui, &label, "", true) {
+                app.export_format_dialog(fmt);
+            }
+        }
+        sep(ui);
         if mi(ui, "Save Texture as PNG...", "", true) {
             save_texture_dialog(app);
         }
-        let _ = t::menu_item(ui, "Export Java Block Model", "", false);
-        let _ = t::menu_item(ui, "Export OBJ / GLTF / STL", "", false);
-        let _ = t::menu_item(ui, "Export Image", "", false);
     });
     sep(ui);
     submenu(ui, "Preferences", |ui| {
@@ -524,6 +528,10 @@ fn image_menu(ui: &mut egui::Ui, app: &mut RustbenchApp) {
     }
     if mi(ui, "Desaturate (Grayscale)", "", true) {
         app.apply_texture_operation("grayscale");
+    }
+    sep(ui);
+    if mi(ui, "Pack Texture Atlas", "", app.project.textures.len() >= 2) {
+        app.pack_atlas();
     }
     sep(ui);
     if mi(ui, "Clear Texture", "", true) {
@@ -1126,10 +1134,10 @@ fn animate_tools(app: &mut RustbenchApp, ui: &mut egui::Ui) {
     }
     if let Some(ai) = app.anim.selected {
         if let Some((file, val)) = app.project.cpm.animations.get(ai) {
-            let name = val.get("name").and_then(|n| n.as_str()).filter(|s| !s.is_empty()).unwrap_or(file);
-            ui.add_space(6.0);
-            ui.label(RichText::new(name).size(12.5).color(t::TEXT));
-            ui.label(RichText::new(format!("{:.0} ms", app.anim.time_ms)).size(12.0).color(t::TEXT_SUBTLE).monospace());
+            let info = crate::ui::animations::describe(file, val);
+            ui.add_space(8.0);
+            ui.label(RichText::new(info.name).size(12.5).color(t::TEXT));
+            ui.label(RichText::new(format!("·  {:.0} ms", app.anim.time_ms)).size(12.0).color(t::TEXT_SUBTLE).monospace());
         }
     }
     let _ = node_id;

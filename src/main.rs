@@ -12,6 +12,7 @@ fn usage() -> &'static str {
        rustbench --info <file>                         print project summary\n\
        rustbench --export-cpm <in> <out.cpmproject>    convert any supported file to CPM\n\
        rustbench --export-bbmodel <in> <out.bbmodel>   convert any supported file to bbmodel\n\
+       rustbench --export <fmt> <in> <out>             export obj|stl|gltf|java|bedrock|png\n\
        rustbench --new-cpm <out.cpmproject>            write a fresh CPM starter project\n\
        rustbench --new-bbmodel <out.bbmodel>           write a fresh bbmodel project\n\
        rustbench --bench <file> [iterations]           time import/export round trips\n"
@@ -57,6 +58,27 @@ fn cmd_convert(input: &PathBuf, output: &PathBuf) -> anyhow::Result<()> {
         loaded.project.groups.len()
     );
     for w in loaded.warnings.iter().chain(warnings.iter()) {
+        eprintln!("warning: {w}");
+    }
+    Ok(())
+}
+
+fn cmd_export(fmt: &str, input: &PathBuf, output: &PathBuf) -> anyhow::Result<()> {
+    let format = io::export::ExportFormat::from_id(fmt)
+        .ok_or_else(|| anyhow::anyhow!("unknown export format '{fmt}' (use obj, stl, gltf, java, bedrock, png)"))?;
+    let t0 = std::time::Instant::now();
+    let loaded = io::load_project_file(input)?;
+    let t1 = std::time::Instant::now();
+    io::export::write_export(&loaded.project, format, output, None)?;
+    let t2 = std::time::Instant::now();
+    println!(
+        "exported {} ({}) | load {:.2} ms, compile+write {:.2} ms",
+        output.display(),
+        format.label(),
+        (t1 - t0).as_secs_f64() * 1000.0,
+        (t2 - t1).as_secs_f64() * 1000.0
+    );
+    for w in &loaded.warnings {
         eprintln!("warning: {w}");
     }
     Ok(())
@@ -150,6 +172,7 @@ fn run() -> anyhow::Result<()> {
         [flag, input, output] if flag == "--export-cpm" || flag == "--export-bbmodel" => {
             cmd_convert(&PathBuf::from(input), &PathBuf::from(output))
         }
+        [flag, fmt, input, output] if flag == "--export" => cmd_export(fmt, &PathBuf::from(input), &PathBuf::from(output)),
         [flag, out] if flag == "--new-cpm" => cmd_new_cpm(&PathBuf::from(out)),
         [flag, out] if flag == "--new-bbmodel" => cmd_new_bbmodel(&PathBuf::from(out)),
         [flag, path] if flag == "--bench" => cmd_bench(&PathBuf::from(path), 50),

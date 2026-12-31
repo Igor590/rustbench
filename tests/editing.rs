@@ -21,7 +21,7 @@ fn red() -> RustbenchApp {
 }
 
 fn anim_fixture() -> RustbenchApp {
-    app_from("claude_teste1.cpmproject")
+    app_from("ezy_model.cpmproject")
 }
 
 fn bounds(app: &RustbenchApp, ids: &[String]) -> Option<([f32; 3], [f32; 3])> {
@@ -271,13 +271,13 @@ fn animation_keyframe_add_edit_remove_and_frames() {
         .expect("respirar animation");
     app.select_animation(Some(ai));
     assert_eq!(app.anim.selected, Some(ai));
-    assert_eq!(app.anim_frame_count(ai), 2);
+    assert_eq!(app.anim_frame_count(ai), 4);
     let dur = app.anim_duration(ai);
-    assert!((dur - 3200.0).abs() < 1.0, "respirar duration is 3200 ms, got {dur}");
+    assert!((dur - 3300.0).abs() < 1.0, "respirar duration is 3300 ms, got {dur}");
 
     app.anim.time_ms = 0.0;
     assert_eq!(app.anim_frame_at_time(ai, 0.0), 0);
-    assert_eq!(app.anim_frame_at_time(ai, dur * 0.75), 1);
+    assert_eq!(app.anim_frame_at_time(ai, dur * 0.75), 3);
 
     // Pick a group without a keyframe on frame 0.
     let existing: Vec<i64> = app.project.cpm.animations[ai]
@@ -498,6 +498,91 @@ impl AnimTestExt for RustbenchApp {
             .find(|c| c.get("storeID").and_then(|v| v.as_i64()) == Some(sid))
             .cloned()
     }
+}
+
+#[test]
+fn animation_interpolator_can_be_read_and_changed_with_undo() {
+    use rustbench::anim::InterpKind;
+    let mut app = anim_fixture();
+    let pi = app
+        .project
+        .cpm
+        .animations
+        .iter()
+        .position(|(_, v)| v.get("name").and_then(|n| n.as_str()) == Some("p"))
+        .expect("p animation");
+    app.select_animation(Some(pi));
+    assert_eq!(app.anim_interpolator(pi), InterpKind::PolyLoop);
+    assert_eq!(app.anim_frame_count(pi), 54);
+    assert!((app.anim_duration(pi) - 8000.0).abs() < 1.0);
+
+    app.set_anim_interpolator(pi, InterpKind::TrigLoop);
+    assert_eq!(app.anim_interpolator(pi), InterpKind::TrigLoop);
+    assert_eq!(
+        app.project.cpm.animations[pi].1.get("interpolator").and_then(|v| v.as_str()),
+        Some("trig_loop")
+    );
+    assert!(app.dirty);
+
+    // Setting the same value again is a no-op (no extra undo entry).
+    let undo_len = app.undo_stack.len();
+    app.set_anim_interpolator(pi, InterpKind::TrigLoop);
+    assert_eq!(app.undo_stack.len(), undo_len);
+
+    app.undo();
+    assert_eq!(app.anim_interpolator(pi), InterpKind::PolyLoop);
+
+    // A fresh animation starts with poly_loop and can be switched to step.
+    app.add_cpm_animation();
+    let last = app.project.cpm.animations.len() - 1;
+    assert_eq!(app.anim_interpolator(last), InterpKind::PolyLoop);
+    for kind in InterpKind::ALL {
+        app.set_anim_interpolator(last, kind);
+        assert_eq!(app.anim_interpolator(last), kind);
+    }
+}
+
+#[test]
+fn pack_atlas_is_undoable_and_requires_two_textures() {
+    let mut app = red();
+    // red_base only has a single skin texture.
+    assert!(!app.pack_atlas());
+    assert_eq!(app.project.textures.len(), 1);
+
+    let mut t2 = rustbench::model::Texture::blank("cape", "cape", 64, 64);
+    t2.uv_width = 64;
+    t2.uv_height = 64;
+    let t2_id = t2.uuid.clone();
+    let t1_id = app.project.textures[0].uuid.clone();
+    app.project.textures.push(t2);
+    // Point one face of one cube at the second texture.
+    let cube_idx = app
+        .project
+        .cubes
+        .iter()
+        .position(|c| c.faces.iter().any(|f| f.texture.as_deref() == Some(t1_id.as_str())))
+        .expect("textured cube");
+    for f in &mut app.project.cubes[cube_idx].faces {
+        if f.texture.is_some() {
+            f.texture = Some(t2_id.clone());
+        }
+    }
+    let tex_before = app.project.textures.clone();
+    let count = app.project.cubes.len();
+    assert!(app.pack_atlas());
+    assert_eq!(app.project.textures.len(), 1);
+    assert_eq!(app.project.textures[0].name, "atlas");
+    assert_eq!(app.project.cubes.len(), count);
+    assert!(app.project.cubes.iter().all(|c| !c.box_uv));
+    assert!(app.dirty);
+
+    app.undo();
+    assert_eq!(app.project.textures.len(), 2);
+    assert_eq!(app.project.textures[0].uuid, tex_before[0].uuid);
+    assert_eq!(app.project.textures[1].uuid, tex_before[1].uuid);
+    app.redo();
+    assert_eq!(app.project.textures.len(), 1);
+    assert_eq!(app.project.textures[0].name, "atlas");
 }
 
 #[test]

@@ -1,7 +1,9 @@
 //! File format codecs: Blockbench `.bbmodel`, CPM `.cpmproject` and helpers.
 
+pub mod atlas;
 pub mod bbmodel;
 pub mod cpm;
+pub mod export;
 
 use std::path::Path;
 

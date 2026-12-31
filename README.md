@@ -7,30 +7,35 @@
 [![Rust](https://img.shields.io/badge/Rust-2024-18181B?style=flat-square&logo=rust&logoColor=FF2A2A)](https://www.rust-lang.org)
 [![egui](https://img.shields.io/badge/UI-egui%200.38%20%2B%20wgpu%2030-18181B?style=flat-square&logo=rust&logoColor=FF2A2A)](https://github.com/emilk/egui)
 [![License](https://img.shields.io/badge/license-MIT-18181B?style=flat-square)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-32%20passing-18181B?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-48%20passing-18181B?style=flat-square)](#testing)
 
-<img src="docs/screenshots/editor.png" alt="Rustbench editor with the red - BASE CPM model open in Edit mode" width="100%" />
+<img src="docs/screenshots/ezy/editor.png" alt="Rustbench editor with the ezy_Model CPM model open in Edit mode" width="100%" />
 
 </div>
 
 ## Why
 
 Blockbench is an Electron app: a Chromium renderer, a JavaScript editor and a plugin runtime for
-every workflow. Rustbench rebuilds the editor as a single native executable (~18 MB) with a wgpu
+every workflow. Rustbench rebuilds the editor as a single native executable (~18.5 MB) with a wgpu
 renderer and keeps the part that matters for Minecraft players: the **CPM plugin** — import, edit,
 preview and export `.cpmproject` archives with every CPM property, animation, description and extra
 file preserved — inside a UI that follows Blockbench's layout, palette and iconography.
 
 - **Fast I/O** — the featured **`red - BASE`** project (133 cubes, 139 groups, 256x256 UV layout
-  over a 512x512 skin) imports in **~5.9–6.0 ms** (median) and exports in **~3.0 ms**; smaller
-  77-cube CPM projects load in **~2.7 ms** and export in **~1.7 ms** (release build, median of 300
-  runs).
+  over a 512x512 skin) imports in **~5.6 ms** (median) and exports in **~2.8 ms**; the animated
+  **`ezy_Model`** (100 cubes, 106 groups, 14 CPM animations, 4096x4096 UV over a 512x512 skin)
+  imports in **~6.4 ms** and exports in **~3.3 ms** (release build, median of 300 runs).
 - **Fast rendering** — **~1.3 ms** to rebuild the scene mesh for `red - BASE` (1 596 faces,
   3 192 triangles, 6 384 vertices across the opaque and translucent buffers) and **~0.1 ms** of CPU
   render submission per frame; the editor sits at the display refresh rate (144 FPS on the test
   machine).
-- **Exact geometry** — cube vertices, face order, box-UV layout and UV rotation are ported from
-  Blockbench's `three_custom.js` / `cube.js`, so textures land on the same faces as in Blockbench.
+- **Exact geometry** — cube vertices, face order, box-UV layout, UV rotation, CPM extrude slabs and
+  all seven CPM animation interpolators (spline, linear, trigonometric, step — loop and single) are
+  ported from Blockbench and the CPM Java sources, so models and animations look the same as in
+  CPM/Blockbench.
+- **Export anywhere** — `.cpmproject`, `.bbmodel`, Wavefront OBJ (+MTL +PNG), binary STL, glTF 2.0
+  (single file with embedded buffer and PNG textures), Minecraft Java Block/Item JSON, Bedrock
+  geometry JSON and PNG textures, from the File menu or the `--export` CLI.
 - **Blockbench look** — original `.bbtheme` palette (`#0f1012` frame, `#1e2127` panels,
   `#3e90ff` accent), Assistant body font, Font Awesome + Material Icons glyphs, 30 px menu bar,
   34 px tab bar with Edit/Paint/Animate mode switch, 28 px outliner rows, colored-corner numeric
@@ -42,14 +47,16 @@ file preserved — inside a UI that follows Blockbench's layout, palette and ico
 
 | Edit mode — Transform tab, UV panel, outliner | Paint mode — texture canvas, brush and color |
 |---|---|
-| ![Edit mode](docs/screenshots/editor.png) | ![Paint mode](docs/screenshots/paint.png) |
+| ![Edit mode](docs/screenshots/ezy/editor.png) | ![Paint mode](docs/screenshots/ezy/paint.png) |
 | **Animate mode — timeline and keyframe editor** | **Project tab — CPM settings and statistics** |
-| ![Animate mode](docs/screenshots/animate.png) | ![Project tab](docs/screenshots/project.png) |
+| ![Animate mode](docs/screenshots/ezy/animate.png) | ![Project tab](docs/screenshots/ezy/project.png) |
 
-`editor.png`, `paint.png`, `project.png` and `textures.png` show **`red - BASE`**
-(`tests/fixtures/red_base.cpmproject`). `animate.png` uses the `Claude_Teste1` fixture because
-`red - BASE` ships with **0 CPM animations**; it shows the animation list, per-frame keyframe list,
-scrubbing timeline, viewport pose and the bone/keyframe inspector.
+All five captures (including `textures.png`) show **`ezy_Model`**
+(`tests/fixtures/ezy_model.cpmproject`, the user's animated CPM model): 100 cubes, 106 groups,
+6 root parts, 4096x4096 UV layout over a 512x512 `skin.png`, 14 CPM animations (including the
+54-frame / 8000 ms animation `p`), glow/recolor effects and item renderer groups. `animate.png`
+shows `p` at 3200 ms (frame 22/54) with the animation list scrolled to the selection, the per-frame
+keyframe list, the scrubbing timeline, the live viewport pose and the keyframe inspector.
 
 ## Features
 
@@ -57,19 +64,18 @@ scrubbing timeline, viewport pose and the bone/keyframe inspector.
 - **Chrome** — menu bar (File, Edit, mode menus, Tools, View, Help, CPM), project tab bar with
   close/`+`, Edit / Paint / Animate mode switcher, per-mode center toolbar, 26 px status bar with
   key-hint chips and FPS counter.
-- **Menus** — File (New CPM Project, New Free Project, Open, Save, Save As, Export, Settings);
-  Edit (Undo/Redo,
-  Cut/Copy/Paste, Add Cube/Group, Duplicate, Rename, Delete, Find and Replace, Unlock Everything,
-  Selection, Editing Mode); Transform (Rotate ±90 on X/Y/Z, Flip around origin or in place,
-  Center Pivot, toggle Visibility/Export/Shade/Mirror UV/Lock, Move); UV (Zoom, Select Face,
-  Box/Mirror UV, face rotation, overlay/pixel-grid toggles); Image (Flip X/Y, Rotate CW/CCW,
-  Invert, Grayscale, Clear); Paint (tool, mirror, grid, overlay, brush size); Animation
-  (new/delete animation, add frame, add/delete keyframe, play/pause, speed); Keyframe (add,
-  delete, reset to rest pose); Timeline (play, jump to start/end, zoom); Tools (Main Tools, Remove
-  Blank Faces); View (Camera presets Front/Back/Left/Right/Top/Bottom, Reset View, Focus on
-  Selection, toggles for ground grid, checkerboard, gizmo, FPS, performance overlay, Reset
-  Layout); Help; CPM (Skin Type, Project Settings, Animations, effects Glow/Recolor/Hidden, Add
-  Parts, Reset Vanilla Rig).
+- **Menus** — File (New CPM Project, New Free Project, Open, Save, Save As, Export to OBJ / STL /
+  glTF / Java Block / Bedrock Geometry / PNG, Settings); Edit (Undo/Redo, Cut/Copy/Paste, Add
+  Cube/Group, Duplicate, Rename, Delete, Find and Replace, Unlock Everything, Selection, Editing
+  Mode); Transform (Rotate ±90 on X/Y/Z, Flip around origin or in place, Center Pivot, toggle
+  Visibility/Export/Shade/Mirror UV/Lock, Move); UV (Zoom, Select Face, Box/Mirror UV, face
+  rotation, overlay/pixel-grid toggles); Image (Flip X/Y, Rotate CW/CCW, Invert, Grayscale, Pack
+  Texture Atlas, Clear); Paint (tool, mirror, grid, overlay, brush size); Animation (new/delete
+  animation, add frame, add/delete keyframe, play/pause, speed); Keyframe (add, delete, reset to
+  rest pose); Timeline (play, jump to start/end, zoom); Tools (Main Tools, Remove Blank Faces);
+  View (Camera presets Front/Back/Left/Right/Top/Bottom, Reset View, Focus on Selection, toggles
+  for ground grid, checkerboard, gizmo, FPS, performance overlay, Reset Layout); Help; CPM (Skin
+  Type, Project Settings, Animations, effects Glow/Recolor/Hidden, Add Parts, Reset Vanilla Rig).
 - **Outliner** (bottom-right) — 28 px rows with chevrons, folder/cube icons, indentation, eye
   visibility toggle, lock badge, inline rename (F2 / double-click), search (`Ctrl+F`), sort,
   collapsed-state memory, multi-selection (`Ctrl` toggle, `Shift` range), selection count, add menu
@@ -83,13 +89,15 @@ scrubbing timeline, viewport pose and the bone/keyframe inspector.
   rotation, visibility/export/hidden/disable vanilla animation/locked, copy transform, item
   renderer, store ID). **Project**: name, format, resolution, box UV, CPM skin type, hide head if
   skull, armor/bed offsets, invisible glow, statistics. **Textures**: list with thumbnails,
-  add/load/remove, export. **Animations** (when an animation is selected).
+  add/load/remove, "Pack Atlas (merge all textures)", export. **Animations** (when an animation is
+  selected): loop / additive checkboxes, CPM interpolator dropdown (7 kinds), play/pause/stop,
+  speed and scrubbing slider.
 - **3D viewport** — wgpu offscreen renderer (opaque + translucent passes, per-texture batches,
-  glow/recolor shading, ground grid, checkerboard background), orange selection outline, hover
-  outline, X/Y/Z selection gizmo with center handle (parent or world space), colored orbit axis
-  widget, hover pick preview. Camera: **RMB drag orbit**, **MMB drag pan**, **wheel zoom**,
-  **LMB click select** (`Ctrl` selects the group, clicking a selected cube selects its group),
-  double-click or `F` focuses, view presets in View menu.
+  glow/recolor shading, CPM extrude slabs, ground grid, checkerboard background), orange selection
+  outline, hover outline, X/Y/Z selection gizmo with center handle (parent or world space), colored
+  orbit axis widget, hover pick preview. Camera: **RMB drag orbit**, **MMB drag pan**, **wheel
+  zoom**, **LMB click select** (`Ctrl` selects the group, clicking a selected cube selects its
+  group), double-click or `F` focuses, view presets in View menu.
 - **UV / Textures panel** (left, Edit mode) — header with `UV` + resolution + fit button, face
   navigation (North/East/South/West/Up/Down), checkered texture canvas with wheel zoom and fit,
   live UV overlay for the selected cube(s) with the active face highlighted, U/V/W/H readout, tool
@@ -102,8 +110,8 @@ scrubbing timeline, viewport pose and the bone/keyframe inspector.
 - **Shortcuts** — `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`, `Ctrl+S` / `Ctrl+Shift+S`, `Ctrl+O`,
   `Ctrl+N`, `Ctrl+D`, `Ctrl+C/X/V`, `Ctrl+A`, `Ctrl+F`, `Delete`, `F`, `Space` play/pause, `K`
   add keyframe, `F2` rename, `+` add cube, `1`/`2`/`3` switch Edit/Paint/Animate, `Escape`
-  cancel. Menu entries for features outside the CPM scope (mesh tools, other export formats) are
-  shown disabled, like Blockbench's own disabled actions.
+  cancel. Menu entries for features outside the ported scope (mesh tools, Java Entity / FBX
+  export, etc.) are shown disabled, like Blockbench's own disabled actions.
 
 ### Modes
 - **Edit** — Move / Resize / Rotate / Pivot / Vertex tool strip, Parent/World gizmo space dropdown,
@@ -117,24 +125,43 @@ scrubbing timeline, viewport pose and the bone/keyframe inspector.
   with line interpolation and a brush footprint cursor; `Alt` temporary picker; texel RGBA
   readout; image operations (Flip X/Y, Rotate CW/CCW, Invert, Grayscale, Clear) with undo. The
   viewport hides the transform gizmo while painting.
-- **Animate** — animations panel (add/delete/play, duration, frame count, LOOP/ADD badges),
-  per-frame keyframe list with component summaries, timeline dock (jump to start/end, step
-  frame, play/pause, time readout, ruler with adaptive ticks, frame bands, playhead scrubbing by
-  click/drag, keyframe diamonds, zoom via buttons or wheel, add/remove frame) and the
+- **Animate** — animations panel (add/delete/play, duration, frame count, LOOP/ADD badges, cleaned
+  fallback names for CPM files like `v_bow_right__<uuid>.json` -> `bow_right`, auto-scroll to the
+  selected animation), per-frame keyframe list with component summaries, timeline dock (jump to
+  start/end, step frame, play/pause, time readout, ruler with adaptive ticks, frame bands, playhead
+  scrubbing by click/drag, keyframe diamonds, zoom via buttons or wheel, add/remove frame) and the
   bone/keyframe inspector: add or update a keyframe for the selected bone/cube at the playhead
-  (`K`), edit visibility, position, rotation and scale, delete the keyframe, and create a new CPM
-  animation from scratch. Playback and scrubbing apply the live pose in the viewport.
+  (`K`), edit visibility, position, rotation and scale, delete the keyframe, switch the
+  interpolator, and create a new CPM animation from scratch. Playback and scrubbing sample every
+  channel through the animation's CPM interpolator and apply the live pose in the viewport.
 - **Texture / image editor** — flip, rotate, invert, grayscale, clear, pixel paint, brush, flood
   fill, picker, PNG load/save, blank texture creation; PNG re-encoding is deferred until save.
+  **Pack Texture Atlas** merges every texture into one power-of-two atlas (shelf packing) and
+  remaps cube UVs.
 
-### CPM parts and properties
+### CPM parts, effects and properties
 - **CPM part buttons** (Tools / CPM menus and outliner `+`): add cape, elytra, armor parts, and
   second-layer duplicates of the six player parts (`head_dup`, `body_dup`, ...), skipped if
   already present.
 - **Reset to vanilla rig** — rebuilds the classic/slim six-part rig while keeping textures.
-- **CPM animation data** — animations are read from and written back to `animations/*.json`
-  verbatim; new animations and keyframes use the CPM frame/component schema (`storeID`, `pos`,
-  `rotation`, `scale`, `show`, `color`).
+- **Effects**: glow (full-bright in the shader), recolor (textured or colour-only cubes, plus
+  animated colour channels), extrude (CPM slab rendering: the cube becomes a textured front/back
+  pair plus four walls that stretch the adjacent edge texels across the thickness, using the CPM
+  `u`/`v`/`textureSize` rect in texture-pixel space), hidden, copy transform (resolved against the
+  source part at import and rebuilt on export), item renderer slots.
+- **CPM animations** — animations are read from and written back to `animations/*.json` verbatim;
+  new animations and keyframes use the CPM frame/component schema (`storeID`, `pos`, `rotation`,
+  `scale`, `show`, `color`). Sampling mirrors CPM's `Animation` + `InterpolatorChannel`:
+  - interpolators `poly_loop` (default), `poly_single`, `linear_loop`, `linear_single`,
+    `trig_loop`, `trig_single`, `no_interpolate` (step);
+  - cubic splines are natural splines over the padded frame array (loop: `N+5` samples at
+    `x = -2..N+2`; single: clamped endpoints at `x = -1..N`), matching Apache Commons Math as used
+    by CPM;
+  - rotation channels are converted to radians, unwrapped through CPM's `RotationInterpolator`
+    rules (350° -> 10° passes through 360°) and converted back to degrees;
+  - visibility is evaluated at `floor(step)`, and frames missing a component fall back to the rest
+    pose (absolute) or channel defaults (additive), like CPM's `AnimFrame.toArray`;
+  - loop animations wrap `time % duration`, one-shot animations clamp.
 
 ### CPM format (`.cpmproject`)
 - `config.json`: elements tree with `pos`, `rotation`, `show`, `showInEditor`, `dup`, `storeID`,
@@ -144,8 +171,11 @@ scrubbing timeline, viewport pose and the bone/keyframe inspector.
 - Face UV conversion (`faceUV` <-> per-face UV rects), `singleTex`/`extrude` texture sheets,
   `boxToPFUV` (box UV -> per-face UV), UP/DOWN face rotation handling, degenerate UV rect
   preservation and the all-zero empty-rect rule from the plugin's `FaceUV.isEmpty`.
-- Effects: glow, recolor (including colour cubes without texture), extrude, hidden,
-  copy transform (resolved against the source part at import and rebuilt on export).
+- Duplicate group names receive globally unique suffixes on import (`pupila`, `pupila1`, then a
+  literal `pupila2` does not collide) so export -> re-import is idempotent.
+- Lenient charset decoding for animation/description JSON: CPM on Windows occasionally writes
+  legacy single-byte characters (e.g. a lone `0xE7` for `ç` in `$layer$Cabeça`); those files now
+  load without warnings.
 - `description.json`, `animations/*.json`, `anim_enc.json`, `textures` / `firstPersonHand` /
   `scaling` / `scalingEx` config sections and unknown zip entries are preserved byte-for-byte.
 - Store IDs are preserved and deterministic on export, matching the plugin's `RootGroups` table
@@ -158,6 +188,28 @@ scrubbing timeline, viewport pose and the bone/keyframe inspector.
 - Embedded `data:image/png;base64` textures, outliner with legacy inline groups, resolution and
   Box UV flags.
 
+### Mesh and image exports
+| Format | Output | Notes |
+|---|---|---|
+| Wavefront OBJ | `<name>.obj` + `<name>.mtl` + `<tex>.png` per texture | `v` / `vt` (V flipped) / `vn`, triangles with reversed Blockbench winding, `usemtl` per texture batch, `map_Kd` in the MTL |
+| Binary STL | `<name>.stl` | 80-byte header, triangle count, 50 bytes per triangle with face normals |
+| glTF 2.0 | `<name>.gltf` (single JSON file) | Embedded base64 buffer, PNG data-URI images, accessors/bufferViews/samplers/materials per texture batch, nearest filtering, `MASK` alpha |
+| Java Block/Item | `<name>.json` (+ PNG companions) | `elements` with `from`/`to`/`rotation`/`rotated`, faces with `uv` scaled to 16, `texture` refs, `texture_size` and `textures` (including `particle`) |
+| Bedrock geometry | `<name>.geo.json` | `format_version` 1.12.0, `minecraft:geometry` with texture width/height, bones from groups (pivot/rotation with X negated), root cubes in `bb_main`, box UV and per-face UV rules |
+| PNG texture | `<tex>.png` | Re-encoded from current RGBA pixels so unsaved paint edits are included |
+
+Geometry comes from the same mesh builder as the viewport (`render::scene::build_export_buffers`),
+so box UV, per-face UV, rotations, inflate, extrude slabs and glow/recolor tints match what is on
+screen. Cube and group `export` flags are honoured; editor visibility (eye icon) does not hide
+geometry from exports, matching Blockbench.
+
+### Texture atlas
+- **Pack Texture Atlas** (Image menu, Textures tab, `io::atlas::pack_project_atlas`) shelf-packs
+  every texture into one power-of-two atlas (up to 4096 px, smallest-area layout), blits the RGBA
+  pixels, converts box-UV cubes to per-face UVs with the remapped rects (mirrored box UVs keep
+  mirrored rects), remaps face textures/UVs and scales from the texture's UV resolution to its
+  pixel size (CPM skins such as 4096 UV over 512 px). Undoable and covered by tests.
+
 ## Performance
 
 Measured on the development machine with `rustbench --bench <fixture> 300` (release profile,
@@ -165,14 +217,13 @@ median of 300 import/export round trips):
 
 | Fixture | Cubes / groups / anims | UV / skin | Import median (avg) | Export median (avg) |
 |---|---|---|---|---|
-| **`red_base.cpmproject`** (`red - BASE`, featured) | 133 / 139, 0 animations | 256x256 over 512x512 | **5.87–6.04 ms** (6.06–6.65) | **2.96–3.12 ms** (3.12–3.20) |
-| `Claude_Teste1.cpmproject` | 77 / 83, 5 animations | 128x128 over 256x256 | **2.71 ms** (2.77) | **1.70 ms** (1.78) |
-| `Claude_Teste2.cpmproject` | 102 / 108, 5 animations | 256x256 over 256x256 | **5.15 ms** (5.41) | **3.19 ms** (3.17) |
+| **`red_base.cpmproject`** (`red - BASE`) | 133 / 139, 0 animations | 256x256 over 512x512 | **5.58 ms** (5.63) | **2.84 ms** (2.95) |
+| **`ezy_model.cpmproject`** (`ezy_Model`) | 100 / 106, 14 animations | 4096x4096 over 512x512 | **6.40 ms** (6.24) | **3.28 ms** (3.34) |
 
 In-editor frame budget (release build, `red - BASE`, HUD enabled from Settings):
 mesh rebuild **1.24–1.40 ms** (133 cubes, 1 596 faces, 3 192 triangles, 6 384 vertices across the
 opaque and translucent buffers), CPU render submission **0.09–0.22 ms**, steady **144 FPS**
-(frame time 6.75–7.22 ms, dominated by vsync). Release executable: **18.2 MB** (17.4 MiB).
+(frame time 6.75–7.22 ms, dominated by vsync). Release executable: **18.5 MB** (17.7 MiB).
 Debug build measures 67–72 FPS.
 
 Design choices behind those numbers:
@@ -180,6 +231,8 @@ Design choices behind those numbers:
   painting is deferred until save/export;
 - the scene mesh is rebuilt and uploaded only when the project, selection, hover or animation pose
   changes — camera orbit/pan/zoom only updates a uniform buffer;
+- extrude cubes are drawn as a 6-quad slab (CPM draws `dx + dy` extra hidden strips); animation
+  sampling builds one spline per channel per query;
 - draw calls are batched per texture;
 - egui textures for the UV panel are refreshed only when `texture_rev` changes;
 - the UI is immediate-mode egui with custom-painted rows, fields and toolbars (no web view, no
@@ -194,7 +247,7 @@ DX12 / Metal capable GPU (wgpu).
 cargo build --release
 .\target\release\rustbench.exe                     # open the editor
 .\target\release\rustbench.exe model.cpmproject    # open a file directly
-.\target\release\rustbench.exe tests\fixtures\red_base.cpmproject   # featured model
+.\target\release\rustbench.exe tests\fixtures\ezy_model.cpmproject   # animated model
 ```
 
 CLI commands:
@@ -204,6 +257,7 @@ rustbench [file.cpmproject|file.bbmodel]        open the editor (GUI)
 rustbench --info <file>                         print project summary
 rustbench --export-cpm <in> <out.cpmproject>    convert any supported file to CPM
 rustbench --export-bbmodel <in> <out.bbmodel>   convert any supported file to bbmodel
+rustbench --export <fmt> <in> <out>             export obj|stl|gltf|java|bedrock|png
 rustbench --new-cpm <out.cpmproject>            write a fresh CPM starter project
 rustbench --new-bbmodel <out.bbmodel>           write a fresh bbmodel project
 rustbench --bench <file> [iterations]           time import/export round trips
@@ -221,14 +275,15 @@ rustbench --bench <file> [iterations]           time import/export round trips
 | `RUSTBENCH_ANIM=<index\|name>` / `RUSTBENCH_ANIM_TIME=<ms>` | preview a CPM animation at a given time |
 | `RUSTBENCH_SCREENSHOT=<png>` / `RUSTBENCH_SCREENSHOT_FRAMES=<n>` | save a screenshot and exit |
 
-The screenshots in `docs/screenshots/` were captured at 1440x900:
+The screenshots in `docs/screenshots/ezy/` were captured at 1440x900:
 
 ```powershell
-$env:RUSTBENCH_OPEN   = "$HOME\Downloads\red - BASE.cpmproject"
-$env:RUSTBENCH_SELECT = "cube"
-$env:RUSTBENCH_MODE   = "edit"           # paint | animate
-$env:RUSTBENCH_TAB    = "element"        # project | textures
-$env:RUSTBENCH_SCREENSHOT        = "docs\screenshots\editor.png"
+$env:RUSTBENCH_OPEN   = "tests\fixtures\ezy_model.cpmproject"
+$env:RUSTBENCH_SELECT = "Head Item"
+$env:RUSTBENCH_MODE   = "animate"        # edit | paint
+$env:RUSTBENCH_ANIM   = "p"
+$env:RUSTBENCH_ANIM_TIME = "3200"
+$env:RUSTBENCH_SCREENSHOT        = "docs\screenshots\ezy\animate.png"
 $env:RUSTBENCH_SCREENSHOT_FRAMES = "60"
 .\target\release\rustbench.exe
 ```
@@ -238,8 +293,10 @@ $env:RUSTBENCH_SCREENSHOT_FRAMES = "60"
 ```
 src/
   model/      core data model (cubes, faces, groups, textures, CPM metadata) + vanilla part tables
-  io/         cpm.rs (.cpmproject zip codec), bbmodel.rs (bbmodel v5 codec), mod.rs (dispatch)
-  render/     scene.rs (transforms, mesh builder, picking, orbit camera)
+  anim.rs     CPM interpolator kernels (natural cubic spline, linear, trig, step, rotation unwrap)
+  io/         cpm.rs (.cpmproject zip codec), bbmodel.rs (bbmodel v5 codec),
+              export.rs (OBJ/MTL, STL, glTF 2.0, Java block, Bedrock, PNG), atlas.rs, mod.rs
+  render/     scene.rs (transforms, mesh builder, extrude slabs, picking, orbit camera)
               gpu.rs   (wgpu pipelines, offscreen + checkerboard targets, texture upload)
   ui/         theme.rs (palette, embedded fonts, helpers), mod.rs (layout, splitters, status bar)
               toolbar.rs (menus, shortcuts, tab bar, mode toolbars), outliner.rs, properties.rs
@@ -258,8 +315,8 @@ assets/fonts/ embedded Assistant (OFL), Font Awesome 5 Free (OFL), Material Icon
   pipeline for grid/outlines, fullscreen checkerboard background pass. The mesh shader applies
   simple hemisphere + key lighting, glow full-bright and CPM recolor tint.
 - **CPM animations**: frame components are converted from CPM space to Blockbench space with the
-  same rules as the plugin (`x`/`y` negated, non-additive frames subtract the part rest pose) and
-  linearly interpolated between frames.
+  same rules as the plugin (`x`/`y` negated, non-additive frames relative to the rest pose) and
+  every channel is sampled through `anim::sample_channel` with the animation's interpolator.
 
 ## Testing
 
@@ -267,57 +324,69 @@ assets/fonts/ embedded Assistant (OFL), Font Awesome 5 Free (OFL), Material Icon
 cargo test
 ```
 
-32 tests, all passing:
+48 tests, all passing:
 
-- `tests/cpm_roundtrip.rs` (5 tests) — CPM round trip and idempotence for the three real fixtures
-  (`red - BASE`, `Claude_Teste1`, `Claude_Teste2`); a dedicated `red_base` test asserting 133
-  cubes, 139 groups, 6 root parts, 512x512 skin, 60 box-UV / 73 per-face cubes (21 explicit
-  `faceUV` + 52 zero-thickness cubes forced by the importer), 33 mirrored cubes and the CPM
-  project flags; CPM -> bbmodel -> CPM round trip; exported zip layout/schema; fresh starter rig
-  geometry against the plugin's `ProjectGenerator`.
+- `tests/cpm_roundtrip.rs` (6 tests) — CPM round trip and idempotence for both real fixtures
+  (`red - BASE`, `ezy_Model`); a dedicated `red_base` test asserting 133 cubes, 139 groups, 6 root
+  parts, 512x512 skin, 60 box-UV / 73 per-face cubes (21 explicit `faceUV` + 52 zero-thickness
+  cubes forced by the importer), 33 mirrored cubes and the CPM project flags; a dedicated
+  `ezy_model` test asserting 100 cubes, 106 groups, 6 root parts, 4096x4096 UV over a 512x512
+  skin, 14 parsed animations (including the 54-frame `p` and the legacy-charset layer name),
+  2 glow cubes, 3 recolored cubes and 3 item renderer groups; CPM -> bbmodel -> CPM round trip;
+  exported zip layout/schema; fresh starter rig geometry against `ProjectGenerator`.
 - `tests/render_scene.rs` (13 tests) — rig mesh bounds, head geometry regression, Euler order,
   pivot rotation, parent transform multiplication, group rotation in the mesh, Blockbench box-UV
   layout and 90-degree UV rotation, ray picking, hidden cubes, selection outline/grid line counts,
   camera projection round trip, additive animation sign mapping, interpolation and visibility.
-- `tests/editing.rs` (14 headless app tests via `RustbenchApp::headless`) — find & replace + undo,
-  copy/paste of cubes and whole group subtrees (offset, unique names, new store IDs), delete with
-  lock handling and parent selection, 90-degree rotate round trip, in-place mirror, visibility/box
-  UV/face UV/pivot-center flags with undo/redo, CPM keyframe add/edit/reset/remove and frame
-  add/remove, creating and deleting animations, texture operations (flip/rotate/invert/grayscale)
-  with undo, brush/flood-fill/paint pixel precision, CPM second-layer parts + export + reset rig,
-  mode switching, and the `red - BASE` structure (133 cubes / 139 groups / 6 root parts / 512x512
-  skin).
+- `tests/editing.rs` (16 headless app tests via `RustbenchApp::headless`) — find & replace + undo,
+  copy/paste of cubes and whole group subtrees, delete with lock handling and parent selection,
+  90-degree rotate round trip, in-place mirror, visibility/box UV/face UV/pivot-center flags with
+  undo/redo, CPM keyframe add/edit/reset/remove and frame add/remove (on `ezy_Model`, 4-frame
+  `respirar`), animation create/delete, animation interpolator read/change with undo, atlas pack
+  with undo/redo, texture operations with undo, brush/flood-fill/paint pixel precision, CPM
+  second-layer parts + export + reset rig, mode switching, and the `red - BASE` structure.
+- `tests/parity.rs` (13 tests) — CPM interpolator kernels (linear, trig, step, natural cubic
+  splines, rotation unwrapping), `sample_cpm_animation` interpolator selection, extrude slab
+  geometry and edge UVs (including UV-resolution vs texture-pixel-size regression), export flag
+  handling, OBJ/STL/glTF/Java/Bedrock/PNG structural validation on `red - BASE` and `ezy_Model`,
+  atlas shelf planning and pixel/UV remapping.
 
-The fixtures are real CPM projects: `red_base.cpmproject` is the `red - BASE.cpmproject` model
-(133 cubes, 139 groups) used in every screenshot and benchmark; `Claude_Teste1` and
-`Claude_Teste2` bring 5 CPM animations each and CPM effects (glow, recolor, extrude, copyTransform,
-itemRenderer). The oracle for conversions is the CPM plugin's Java source (`BlockbenchImport`,
-`BlockbenchExport`, `CPMCodec`, `ProjectGenerator`, `FaceUV`, `RootGroups`), with the relevant
-tables ported to `src/model/parts.rs` and `src/io/cpm.rs`; the visual oracle is the installed
-Blockbench 5.2.4 running the same `red - BASE` model at 1440x900 (layout metrics, palette, fonts
-and menus).
+The fixtures are real CPM projects: `red_base.cpmproject` is `red - BASE.cpmproject` (133 cubes,
+139 groups, 0 animations) and `ezy_model.cpmproject` is `ezy_Model.cpmproject` (100 cubes,
+106 groups, 14 animations, glow/recolor effects, item renderer groups). The oracle for conversions
+is the CPM plugin's Java source (`BlockbenchImport`, `BlockbenchExport`, `CPMCodec`,
+`ProjectGenerator`, `FaceUV`, `RootGroups`, `animation/interpolator/*`,
+`util/RotationInterpolator`, `BoxRender.ExtrudedMesh`) and Blockbench's own exporters
+(`obj.js`, `stl.js`, `gltf.js`, `bedrock.js`, `java_block.ts`); the visual oracle is the installed
+Blockbench 5.2.4 at 1440x900.
 
 ## Known limitations
 
-- **Scope**: Rustbench targets the CPM modelling workflow with a Blockbench-style editor. It is
-  not a literal 1:1 clone of every Blockbench feature: there is no generic JavaScript plugin
-  runtime (the CPM plugin is built in), no free-form mesh modelling (Mesh / Generic Model), no
-  texture atlas packer, no skin presets library and no UV packing tools.
-- **Export formats**: `.cpmproject` and `.bbmodel` are supported; other Blockbench export formats
-  (OBJ, GLTF, Java entity, Bedrock, etc.) are not implemented.
-- **Extrude effect**: extrude flags, UV data and texture sheets are imported, edited and exported,
-  but the viewport renders the cube faces flat instead of displacing individual skin pixels along
-  the normal.
-- **Animation interpolation**: preview interpolates linearly between frames; CPM's per-frame
-  interpolator curves (ease in/out, bezier) are not evaluated. Animation editing covers CPM
-  animations; Blockbench's generic animation format is preserved in `.bbmodel` round trips only.
+- **Not a literal 1:1 Blockbench clone**: there is no generic JavaScript plugin runtime (the CPM
+  plugin is built in, so third-party Blockbench JS plugins do not run), no free-form mesh
+  modelling or per-vertex mesh editing (Mesh / Generic Model element type), no skin presets
+  library, no UV packing tools beyond **Pack Texture Atlas**, and no Bedrock/Java entity animation
+  editing beyond CPM animations.
+- **Export formats not implemented**: FBX, Collada (DAE), binary `.glb`, Java Entity (`.java` /
+  `.json` entity models), `.cpmmodel` binary import, OptiFine/JPM/Other model formats, and
+  Blockbench's screenshot/PNG-sequence renderer.
+- **Extrude effect**: rendered as the CPM slab (front/back image + four edge-bleed walls) rather
+  than individually displaced skin pixels per geometry voxel; the negative `textureSize` mirror
+  variant is not flipped. Data (`u`, `v`, `textureSize`) is imported/edited/exported and rendered
+  on the slab.
+- **copyTransform**: preserved on import/export and in `.bbmodel`, but the viewport preview does
+  not simulate the source part's animation onto the copying part.
+- **Atlas packing**: shelf packing into one power-of-two atlas up to 4096 px; textures larger
+  than that or not fitting fail with a toast; no rotation/maxrects packing, and box-UV cubes are
+  converted to per-face UVs.
 - **Mirror flag on forced per-face cubes**: when a box-UV cube has a zero/sub-pixel dimension,
   CPM's `mirror` is baked into its UV rects on import and exported as per-face UVs (same as the
   plugin); the boolean flag itself is only stored for box-UV cubes.
+- **CPM animation preview**: per-component `interpolateVal` and expression-driven components are
+  not evaluated; `hidden` CPM animations are listed like the others. Editing covers CPM
+  animations; Blockbench's generic animation format is preserved in `.bbmodel` round trips only.
 - **UI parity**: the layout, palette, fonts, menus, panel metrics and controls follow Blockbench
-  5.2.4 at 1440x900, but the UI is rebuilt with egui rather than being pixel-identical; some
-  Blockbench panels (e.g. Animations as a separate right tab, generic paint texturing layers) are
-  simplified.
+  5.2.4 at 1440x900, but the UI is rebuilt with egui rather than being pixel-identical.
 - **Gate scripts**: `verify_gate.py` / `leaf_order.py` from the porting workflow could not be run
   in the build environment (no Python or Node available); their checklist was applied manually and
   is recorded in `PORT_PLAN.md`.
@@ -325,9 +394,9 @@ and menus).
 ## Credits
 
 - [Blockbench](https://github.com/JannisX11/blockbench) by JannisX11 (geometry/UV conventions, UI
-  layout, palette and menu design).
+  layout, palette and menu design, exporter conventions).
 - [Custom Player Models](https://github.com/tom5454/CustomPlayerModels) plugin by tom5454 (CPM
-  format and conversions).
+  format, conversions, interpolators and extrude rendering).
 - Fonts: [Assistant](https://github.com/hafontia/Assistant) (SIL OFL 1.1),
   [Font Awesome 5 Free](https://fontawesome.com) (SIL OFL 1.1) and
   [Material Icons](https://fonts.google.com/icons) (Apache License 2.0); license texts are in
