@@ -5,12 +5,14 @@ use eframe::egui::{self, RichText};
 
 use crate::app::RustbenchApp;
 use crate::ui::theme as t;
+use crate::update::UpdatePhase;
 
 pub fn show(app: &mut RustbenchApp, ctx: &egui::Context) {
     about(app, ctx);
     new_project(app, ctx);
     settings(app, ctx);
     resize_texture(app, ctx);
+    update_dialog(app, ctx);
     find_replace(app, ctx);
     close_confirm(app, ctx);
     warnings(app, ctx);
@@ -40,13 +42,14 @@ fn about(app: &mut RustbenchApp, ctx: &egui::Context) {
             t::section(ui, "FEATURES");
             for line in [
                 "Outliner with hierarchy, visibility, multi-selection, inline rename and context menu",
-                "3D viewport rendered with wgpu: orbit/pan/zoom camera, selection gizmo, orbit axis widget",
+                "3D viewport rendered with wgpu: orbit/pan/zoom camera, draggable move/resize/rotate gizmo",
                 "Blockbench-exact cube geometry, Box UV, per-face UV rotation and CPM blockbench UVs",
                 "CPM properties: glow, recolor, extrude, hidden, copy transform, item renderer, storeID",
                 "Edit / Paint / Animate modes with Blockbench-style menus and toolbars",
                 "CPM animation editing: animation list, timeline scrubbing, keyframe editing",
-                "Texture / UV editor with Brush, Eraser, Color Picker, Bucket Fill and image operations",
+                "3D painting on the model, Resize Texture, Brush, Eraser, Color Picker, Bucket Fill",
                 "Undo / redo history, .cpmproject and .bbmodel import/export",
+                "Built-in update checker: detects newer GitHub releases, downloads, verifies and installs",
             ] {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(t::fa::CHECK).family(t::fa()).size(11.0).color(t::OK));
@@ -55,10 +58,15 @@ fn about(app: &mut RustbenchApp, ctx: &egui::Context) {
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(t::TEXT_SUBTLE).size(11.5));
+                ui.label(RichText::new(format!("Version {}", crate::update::CURRENT_VERSION)).color(t::TEXT_SUBTLE).size(11.5));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("Close").clicked() {
                         app.ui.show_about = false;
+                    }
+                    if ui.button("Check for Updates...").clicked() {
+                        app.ui.show_about = false;
+                        app.update.show_dialog = true;
+                        app.update.start_check();
                     }
                 });
             });
@@ -159,6 +167,25 @@ fn settings(app: &mut RustbenchApp, ctx: &egui::Context) {
             ui.checkbox(&mut app.ui.tex_show_grid, "Show pixel grid");
             ui.checkbox(&mut app.ui.tex_show_uv, "Show UV overlay");
             ui.checkbox(&mut app.ui.tex_mirror, "Mirror painting");
+            t::section(ui, "UPDATES");
+            if ui
+                .checkbox(&mut app.update.auto_check, "Check for updates automatically on startup")
+                .changed()
+            {
+                crate::update::save_auto_check(app.update.auto_check);
+            }
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Current version: v{}", crate::update::CURRENT_VERSION))
+                        .color(t::TEXT_SUBTLE)
+                        .size(12.0),
+                );
+                if ui.button("Check now...").clicked() {
+                    app.ui.show_settings = false;
+                    app.update.show_dialog = true;
+                    app.update.start_check();
+                }
+            });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if t::primary_button(ui, "Done").clicked() {
@@ -260,6 +287,265 @@ fn resize_texture(app: &mut RustbenchApp, ctx: &egui::Context) {
         }
     } else if cancel || !open {
         app.ui.show_resize_texture = false;
+    }
+}
+
+enum UpdateAction {
+    Close,
+    Check,
+    Download,
+    Restart,
+    OpenPage(String),
+}
+
+fn update_dialog(app: &mut RustbenchApp, ctx: &egui::Context) {
+    if !app.update.show_dialog {
+        return;
+    }
+    let mut open = true;
+    let mut action: Option<UpdateAction> = None;
+    let phase = app.update.phase.clone();
+    let current = app.update.current_version.clone();
+    let title = match &phase {
+        UpdatePhase::Available(_) => "Update available",
+        UpdatePhase::Downloading { .. } => "Installing update",
+        UpdatePhase::Installed { .. } => "Update installed",
+        UpdatePhase::Checking => "Checking for updates",
+        UpdatePhase::UpToDate { .. } => "Rustbench is up to date",
+        UpdatePhase::Error { release: Some(_), .. } => "Update failed",
+        UpdatePhase::Error { release: None, .. } => "Update check failed",
+        UpdatePhase::Idle => "Check for Updates",
+    };
+    egui::Window::new(title)
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_min_width(460.0);
+            ui.set_max_width(460.0);
+            match phase {
+                UpdatePhase::Idle => {
+                    ui.label(RichText::new(format!("Current version: v{current}")).color(t::TEXT).size(13.0));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Check GitHub Releases for a newer version of Rustbench.").color(t::TEXT_SUBTLE).size(12.5));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if t::primary_button(ui, "Check now").clicked() {
+                            action = Some(UpdateAction::Check);
+                        }
+                        if ui.button("Close").clicked() {
+                            action = Some(UpdateAction::Close);
+                        }
+                    });
+                }
+                UpdatePhase::Checking => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new("Checking GitHub Releases for updates...").color(t::TEXT).size(13.5));
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("Current version: v{current}")).color(t::TEXT_SUBTLE).size(12.0));
+                }
+                UpdatePhase::UpToDate { latest } => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(t::fa::CHECK).family(t::fa()).size(17.0).color(t::OK));
+                        ui.label(RichText::new("You're up to date").family(t::semibold()).size(16.0).color(t::TEXT_LIGHT));
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("Rustbench v{current} is the latest release (GitHub latest: v{latest})."))
+                            .color(t::TEXT)
+                            .size(13.0),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if t::primary_button(ui, "Close").clicked() {
+                            action = Some(UpdateAction::Close);
+                        }
+                        if ui.button("Check again").clicked() {
+                            action = Some(UpdateAction::Check);
+                        }
+                    });
+                }
+                UpdatePhase::Available(release) => {
+                    ui.label(
+                        RichText::new(format!("Rustbench v{} is available", release.version))
+                            .family(t::semibold())
+                            .size(17.0)
+                            .color(t::TEXT_LIGHT),
+                    );
+                    let mut sub = format!("You are running v{current}.");
+                    if !release.published_at.is_empty() {
+                        let date: String = release.published_at.chars().take(10).collect();
+                        sub.push_str(&format!(" Published {date}."));
+                    }
+                    ui.label(RichText::new(sub).color(t::TEXT_SUBTLE).size(12.5));
+                    ui.add_space(8.0);
+                    t::section(ui, "RELEASE NOTES");
+                    let notes = if release.body.trim().is_empty() {
+                        "(No release notes provided.)".to_string()
+                    } else {
+                        release.body.clone()
+                    };
+                    egui::ScrollArea::vertical()
+                        .id_salt("update_notes_scroll")
+                        .max_height(220.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.add(egui::Label::new(RichText::new(notes).size(12.0).color(t::TEXT)).wrap());
+                        });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if release.exe.is_some() && t::primary_button(ui, "Download & Install").clicked() {
+                            action = Some(UpdateAction::Download);
+                        }
+                        if ui.button("Open Release Page").clicked() {
+                            action = Some(UpdateAction::OpenPage(release.html_url.clone()));
+                        }
+                        if ui.button("Later").clicked() {
+                            action = Some(UpdateAction::Close);
+                        }
+                    });
+                }
+                UpdatePhase::Downloading { release } => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(format!("Downloading and installing Rustbench v{}...", release.version))
+                                .family(t::semibold())
+                                .size(15.0)
+                                .color(t::TEXT_LIGHT),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Rustbench is downloading the new executable in the background, verifying its size and SHA-256, then placing it beside the current one. You can keep working while it runs.",
+                        )
+                        .color(t::TEXT_SUBTLE)
+                        .size(12.0),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("Current version: v{current}")).color(t::TEXT_SUBTLE).size(11.5));
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Hide").clicked() {
+                            action = Some(UpdateAction::Close);
+                        }
+                        if ui.button("Open Release Page").clicked() {
+                            action = Some(UpdateAction::OpenPage(release.html_url.clone()));
+                        }
+                    });
+                }
+                UpdatePhase::Installed { release } => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(t::fa::CHECK).family(t::fa()).size(18.0).color(t::OK));
+                        ui.label(
+                            RichText::new(format!("Rustbench v{} is installed", release.version))
+                                .family(t::semibold())
+                                .size(17.0)
+                                .color(t::TEXT_LIGHT),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "Restart Rustbench to start using v{} (you were running v{current}).",
+                            release.version
+                        ))
+                        .color(t::TEXT)
+                        .size(13.0),
+                    );
+                    if app.dirty {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Unsaved changes in \"{}\" will be lost if you restart now. Save your project first if you want to keep them.",
+                                app.project.name
+                            ))
+                            .color(t::WARN)
+                            .size(12.0),
+                        );
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if t::primary_button(ui, "Restart now").clicked() {
+                            action = Some(UpdateAction::Restart);
+                        }
+                        if ui.button("Later").clicked() {
+                            action = Some(UpdateAction::Close);
+                        }
+                    });
+                }
+                UpdatePhase::Error { message, release } => {
+                    let heading = if release.is_some() { "Update failed" } else { "Update check failed" };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(t::fa::EXCLAMATION).family(t::fa()).size(17.0).color(t::ERROR));
+                        ui.label(RichText::new(heading).family(t::semibold()).size(16.0).color(t::TEXT_LIGHT));
+                    });
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(message).color(t::ERROR).size(12.5)).wrap());
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if let Some(r) = &release {
+                            if r.exe.is_some() && t::primary_button(ui, "Retry download").clicked() {
+                                action = Some(UpdateAction::Download);
+                            }
+                            if ui.button("Open Release Page").clicked() {
+                                action = Some(UpdateAction::OpenPage(r.html_url.clone()));
+                            }
+                        } else if t::primary_button(ui, "Try again").clicked() {
+                            action = Some(UpdateAction::Check);
+                        }
+                        if ui.button("Close").clicked() {
+                            action = Some(UpdateAction::Close);
+                        }
+                    });
+                }
+            }
+        });
+    if !open {
+        app.update.show_dialog = false;
+    }
+    // Optional automation hook used by the end-to-end update test: starts the
+    // download as soon as an update is offered.
+    let action = match action {
+        Some(action) => Some(action),
+        None if std::env::var_os("RUSTBENCH_UPDATE_AUTO_DOWNLOAD").is_some()
+            && matches!(app.update.phase, UpdatePhase::Available(_)) =>
+        {
+            Some(UpdateAction::Download)
+        }
+        None => None,
+    };
+    let Some(action) = action else { return };
+    match action {
+        UpdateAction::Close => app.update.show_dialog = false,
+        UpdateAction::Check => {
+            app.update.show_dialog = true;
+            app.update.start_check();
+        }
+        UpdateAction::Download => {
+            if !app.update.start_download() {
+                app.update.show_dialog = true;
+            }
+        }
+        UpdateAction::OpenPage(url) => {
+            if let Err(e) = crate::update::open_url(&url) {
+                app.ui.error = Some(e);
+            }
+        }
+        UpdateAction::Restart => {
+            let reopen = if app.dirty { None } else { app.path.as_deref() };
+            match crate::update::restart_with(reopen) {
+                Ok(()) => {
+                    app.update.show_dialog = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(e) => app.ui.error = Some(e),
+            }
+        }
     }
 }
 

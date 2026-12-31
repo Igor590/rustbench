@@ -7,6 +7,7 @@ use crate::app::{
 };
 use crate::model::Node;
 use crate::ui::{RightTab, theme as t};
+use crate::update::UpdatePhase;
 
 // ---------------------------------------------------------------------------
 // Keyboard shortcuts
@@ -785,6 +786,18 @@ fn view_menu(ui: &mut egui::Ui, app: &mut RustbenchApp) {
 }
 
 fn help_menu(ui: &mut egui::Ui, app: &mut RustbenchApp) {
+    let update_label = app.update.phase.menu_label();
+    let update_busy = app.update.phase.is_busy();
+    if mi(ui, &update_label, "", !update_busy) {
+        app.update.show_dialog = true;
+        if !matches!(
+            app.update.phase,
+            UpdatePhase::Available(_) | UpdatePhase::Downloading { .. } | UpdatePhase::Installed { .. }
+        ) {
+            app.update.start_check();
+        }
+    }
+    sep(ui);
     if mi(ui, "About Rustbench", "", true) {
         app.ui.show_about = true;
     }

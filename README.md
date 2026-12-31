@@ -7,7 +7,7 @@
 [![Rust](https://img.shields.io/badge/Rust-2024-18181B?style=flat-square&logo=rust&logoColor=FF2A2A)](https://www.rust-lang.org)
 [![egui](https://img.shields.io/badge/UI-egui%200.38%20%2B%20wgpu%2030-18181B?style=flat-square&logo=rust&logoColor=FF2A2A)](https://github.com/emilk/egui)
 [![License](https://img.shields.io/badge/license-MIT-18181B?style=flat-square)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-51%20passing-18181B?style=flat-square)](#testing)
+[![Tests](https://img.shields.io/badge/tests-59%20passing-18181B?style=flat-square)](#testing)
 
 <img src="docs/screenshots/ezy/editor.png" alt="Rustbench editor with the ezy_Model CPM model open in Edit mode" width="100%" />
 
@@ -16,15 +16,15 @@
 ## Why
 
 Blockbench is an Electron app: a Chromium renderer, a JavaScript editor and a plugin runtime for
-every workflow. Rustbench rebuilds the editor as a single native executable (~18.8 MB) with a wgpu
+every workflow. Rustbench rebuilds the editor as a single native executable (~19.0 MB) with a wgpu
 renderer and keeps the part that matters for Minecraft players: the **CPM plugin** — import, edit,
 preview and export `.cpmproject` archives with every CPM property, animation, description and extra
 file preserved — inside a UI that follows Blockbench's layout, palette and iconography.
 
 - **Fast I/O** — the featured **`red - BASE`** project (133 cubes, 139 groups, 256x256 UV layout
-  over a 512x512 skin) imports in **~5.6 ms** (median) and exports in **~2.8 ms**; the animated
+  over a 512x512 skin) imports in **~5.7 ms** (median) and exports in **~3.0 ms**; the animated
   **`ezy_Model`** (100 cubes, 106 groups, 14 CPM animations, 4096x4096 UV over a 512x512 skin)
-  imports in **~6.4 ms** and exports in **~3.3 ms** (release build, median of 300 runs).
+  imports in **~6.5 ms** and exports in **~3.4 ms** (release build, median of 300 runs).
 - **Fast rendering** — **~1.3 ms** to rebuild the scene mesh for `red - BASE` (1 596 faces,
   3 192 triangles, 6 384 vertices across the opaque and translucent buffers) and **~0.1 ms** of CPU
   render submission per frame; the editor sits at the display refresh rate (144 FPS on the test
@@ -74,8 +74,9 @@ keyframe list, the scrubbing timeline, the live viewport pose and the keyframe i
   animation, add frame, add/delete keyframe, play/pause, speed); Keyframe (add, delete, reset to
   rest pose); Timeline (play, jump to start/end, zoom); Tools (Main Tools, Remove Blank Faces);
   View (Camera presets Front/Back/Left/Right/Top/Bottom, Reset View, Focus on Selection, toggles
-  for ground grid, checkerboard, gizmo, FPS, performance overlay, Reset Layout); Help; CPM (Skin
-  Type, Project Settings, Animations, effects Glow/Recolor/Hidden, Add Parts, Reset Vanilla Rig).
+  for ground grid, checkerboard, gizmo, FPS, performance overlay, Reset Layout); Help (**Check for
+  Updates...** / **Update Available: vX.Y.Z**, About, Import Notes); CPM (Skin Type, Project
+  Settings, Animations, effects Glow/Recolor/Hidden, Add Parts, Reset Vanilla Rig).
 - **Outliner** (bottom-right) — 28 px rows with chevrons, folder/cube icons, indentation, eye
   visibility toggle, lock badge, inline rename (F2 / double-click), search (`Ctrl+F`), sort,
   collapsed-state memory, multi-selection (`Ctrl` toggle, `Shift` range), selection count, add menu
@@ -107,10 +108,11 @@ keyframe list, the scrubbing timeline, the live viewport pose and the keyframe i
   row (paint toggle, eyedropper, fit, zoom, flip, rotate, pixel grid, color swatch), and the
   Textures list with 32 px thumbnails, resolution/scale subtitle, add/load/remove, **Resize
   texture**, save as PNG and "switch to Paint mode".
-- **Dialogs** — About, New CPM project (resolution + skin type), Settings (grid, checkerboard,
-  gizmo, HUD, gizmo space, FPS, paint options, reset layout), **Resize texture** (width/height
-  with 2x/128+/512/1024 presets, Scale vs Canvas mode), Find and Replace, Close project
-  confirmation, import notes, error dialog.
+- **Dialogs** — About (with Check for Updates), New CPM project (resolution + skin type), Settings
+  (grid, checkerboard, gizmo, HUD, gizmo space, FPS, paint options, update preference, reset
+  layout), **Resize texture** (width/height with 2x/128+/512/1024 presets, Scale vs Canvas mode),
+  **Update** (checking, up to date, available with release notes, downloading, installed/restart,
+  errors), Find and Replace, Close project confirmation, import notes, error dialog.
 - **Shortcuts** — `Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`, `Ctrl+S` / `Ctrl+Shift+S`, `Ctrl+O`,
   `Ctrl+N`, `Ctrl+D`, `Ctrl+C/X/V`, `Ctrl+A`, `Ctrl+F`, `Delete`, `F`, `Space` play/pause, `K`
   add keyframe, `F2` rename, `+` add cube, `1`/`2`/`3` switch Edit/Paint/Animate, `Escape`
@@ -216,6 +218,26 @@ so box UV, per-face UV, rotations, inflate, extrude slabs and glow/recolor tints
 screen. Cube and group `export` flags are honoured; editor visibility (eye icon) does not hide
 geometry from exports, matching Blockbench.
 
+### Automatic updates
+- **Startup check** — the app silently queries `GET https://api.github.com/repos/Igor590/rustbench/releases/latest`
+  (through Windows' built-in `curl.exe`, no async runtime) and compares the release tag against the
+  compiled-in version with semantic-version precedence. If a newer version exists, the **Update
+  available** dialog opens with the release notes; if the build is current, nothing pops up.
+- **Manual check** — Help > **Check for Updates...** (label changes to **Update Available:
+  vX.Y.Z** / Downloading / Update Installed) or the button in About; the Settings dialog has a
+  "Check for updates automatically on startup" toggle persisted in
+  `%APPDATA%\Rustbench\settings.json`, and shows the running version with **Check now...**.
+- **Download, verify, install** — **Download & Install** downloads the release `rustbench.exe`
+  asset in a background thread, checks its byte size and SHA-256 against GitHub's `digest` field,
+  moves the running executable to `rustbench.exe.old` and places the new binary in its spot; the
+  installed dialog offers **Restart now** (reopens the current project when it has no unsaved
+  changes). The `.old` backup is cleaned up on the next start. Release page and retry buttons
+  cover failures, and portable installs are updated in place with no installer.
+- **CLI** — `rustbench --check-update` prints the current version, latest GitHub release, asset
+  size/SHA-256 and whether an update is available.
+
+![Update dialog with a simulated v0.5.0 release over ezy_Model](docs/screenshots/update.png)
+
 ### Texture atlas
 - **Pack Texture Atlas** (Image menu, Textures tab, `io::atlas::pack_project_atlas`) shelf-packs
   every texture into one power-of-two atlas (up to 4096 px, smallest-area layout), blits the RGBA
@@ -230,13 +252,13 @@ median of 300 import/export round trips):
 
 | Fixture | Cubes / groups / anims | UV / skin | Import median (avg) | Export median (avg) |
 |---|---|---|---|---|
-| **`red_base.cpmproject`** (`red - BASE`) | 133 / 139, 0 animations | 256x256 over 512x512 | **5.58 ms** (5.63) | **2.84 ms** (2.95) |
-| **`ezy_model.cpmproject`** (`ezy_Model`) | 100 / 106, 14 animations | 4096x4096 over 512x512 | **6.40 ms** (6.24) | **3.28 ms** (3.34) |
+| **`red_base.cpmproject`** (`red - BASE`) | 133 / 139, 0 animations | 256x256 over 512x512 | **5.69 ms** (5.89) | **2.97 ms** (3.08) |
+| **`ezy_model.cpmproject`** (`ezy_Model`) | 100 / 106, 14 animations | 4096x4096 over 512x512 | **6.55 ms** (6.62) | **3.42 ms** (3.65) |
 
 In-editor frame budget (release build, `red - BASE`, HUD enabled from Settings):
 mesh rebuild **1.24–1.40 ms** (133 cubes, 1 596 faces, 3 192 triangles, 6 384 vertices across the
 opaque and translucent buffers), CPU render submission **0.09–0.22 ms**, steady **144 FPS**
-(frame time 6.75–7.22 ms, dominated by vsync). Release executable: **18.7 MB** (17.9 MiB).
+(frame time 6.75–7.22 ms, dominated by vsync). Release executable: **19.0 MB** (18.1 MiB).
 Debug build measures 67–72 FPS.
 
 Design choices behind those numbers:
@@ -274,6 +296,7 @@ rustbench --export <fmt> <in> <out>             export obj|stl|gltf|java|bedrock
 rustbench --new-cpm <out.cpmproject>            write a fresh CPM starter project
 rustbench --new-bbmodel <out.bbmodel>           write a fresh bbmodel project
 rustbench --bench <file> [iterations]           time import/export round trips
+rustbench --check-update                        check GitHub Releases for a newer version
 ```
 
 ### Automation hooks (used for screenshot regression)
@@ -287,6 +310,9 @@ rustbench --bench <file> [iterations]           time import/export round trips
 | `RUSTBENCH_TEXTOOL=paint\|erase\|pick\|fill\|none` | active paint tool |
 | `RUSTBENCH_ANIM=<index\|name>` / `RUSTBENCH_ANIM_TIME=<ms>` | preview a CPM animation at a given time |
 | `RUSTBENCH_SCREENSHOT=<png>` / `RUSTBENCH_SCREENSHOT_FRAMES=<n>` | save a screenshot and exit |
+| `RUSTBENCH_NO_UPDATE_CHECK=1` | skip the automatic startup update check |
+| `RUSTBENCH_UPDATE_API_URL=<url>` | use another release endpoint (enables local mock servers for tests; `RUSTBENCH_UPDATE_ALLOW_HTTP=1` allows plain localhost HTTP without the URL override) |
+| `RUSTBENCH_UPDATE_AUTO_DOWNLOAD=1` | automation hook: start downloading as soon as an update is offered |
 
 The screenshots in `docs/screenshots/ezy/` were captured at 1440x900:
 
@@ -315,6 +341,7 @@ src/
               toolbar.rs (menus, shortcuts, tab bar, mode toolbars), outliner.rs, properties.rs
               viewport.rs, texture_editor.rs, animations.rs, dialogs.rs
   app.rs      editor state, file/edit/paint/animation operations, undo history, sampling, hooks
+  update.rs   GitHub Releases update checker, verification, in-place installer, settings file
   main.rs     CLI + GUI entry point
 assets/fonts/ embedded Assistant (OFL), Font Awesome 5 Free (OFL), Material Icons (Apache 2.0)
 ```
@@ -337,8 +364,12 @@ assets/fonts/ embedded Assistant (OFL), Font Awesome 5 Free (OFL), Material Icon
 cargo test
 ```
 
-51 tests, all passing:
+59 tests, all passing:
 
+- `src/update.rs` unit tests (8 tests) — semantic-version parsing/ordering (`v` prefix,
+  pre-releases, build metadata, invalid input), GitHub release JSON parsing (exe/zip assets,
+  SHA-256 digests, API/format errors), SHA-256 verification and download mismatch detection,
+  executable swap/backup, update phase labels and the manager's auto/manual UI rules.
 - `tests/cpm_roundtrip.rs` (6 tests) — CPM round trip and idempotence for both real fixtures
   (`red - BASE`, `ezy_Model`); a dedicated `red_base` test asserting 133 cubes, 139 groups, 6 root
   parts, 512x512 skin, 60 box-UV / 73 per-face cubes (21 explicit `faceUV` + 52 zero-thickness
@@ -368,6 +399,11 @@ cargo test
   geometry and edge UVs (including UV-resolution vs texture-pixel-size regression), export flag
   handling, OBJ/STL/glTF/Java/Bedrock/PNG structural validation on `red - BASE` and `ezy_Model`,
   atlas shelf planning and pixel/UV remapping.
+
+The updater was also verified end to end against a local mock release server (auto-check opens
+the available dialog, download through `curl.exe`, size + SHA-256 verification, swap of a copied
+executable and the installed/restart dialog) and against the live GitHub API via
+`rustbench --check-update`.
 
 The fixtures are real CPM projects: `red_base.cpmproject` is `red - BASE.cpmproject` (133 cubes,
 139 groups, 0 animations) and `ezy_model.cpmproject` is `ezy_Model.cpmproject` (100 cubes,
@@ -409,6 +445,12 @@ Blockbench 5.2.4 at 1440x900.
   (CPM textures are single-frame). 3D painting edits the whole texture pixel under the cursor; it
   does not resolve per-polygon UV islands, so dragging across separate UV islands paints a
   straight line in texture space between them.
+- **Auto-update**: checks GitHub Releases over HTTPS using the system `curl.exe` (Windows 10/11),
+  downloads the full `rustbench.exe` asset (no delta patches) and swaps it beside the running
+  binary, so the folder containing the executable must be writable and releases must attach an
+  `.exe` asset; integrity relies on the asset SHA-256 digest returned by the GitHub API over
+  HTTPS (no Authenticode/code-signing verification). Auto-check runs once per launch and the
+  preference is stored in `%APPDATA%\Rustbench\settings.json`; other settings are not persisted.
 - **UI parity**: the layout, palette, fonts, menus, panel metrics and controls follow Blockbench
   5.2.4 at 1440x900, but the UI is rebuilt with egui rather than being pixel-identical.
 - **Gate scripts**: `verify_gate.py` / `leaf_order.py` from the porting workflow could not be run

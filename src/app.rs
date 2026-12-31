@@ -19,6 +19,7 @@ use crate::render::gpu::SceneRenderer;
 use crate::render::scene::{
     AnimOverrides, AnimPose, MeshStats, OrbitCamera, build_scene_mesh, node_world, pick_target,
 };
+use crate::update::UpdateManager;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaintTool {
@@ -316,6 +317,8 @@ pub struct RustbenchApp {
     pub viewport_rect: Option<egui::Rect>,
     pub viewport_tex: Option<egui::TextureId>,
     pub title_dirty: bool,
+    /// Update checker/installer state (GitHub Releases).
+    pub update: UpdateManager,
 }
 
 impl RustbenchApp {
@@ -360,6 +363,7 @@ impl RustbenchApp {
             viewport_rect: None,
             viewport_tex: None,
             title_dirty: true,
+            update: UpdateManager::new(),
         }
     }
 
@@ -370,6 +374,15 @@ impl RustbenchApp {
         app.render_state = render_state;
         app.renderer = renderer;
         crate::ui::theme::apply(&cc.egui_ctx);
+        // Remove the previous executable left behind by an installed update.
+        crate::update::cleanup_old_executable();
+        // Check GitHub Releases silently on startup. Automation screenshots and
+        // RUSTBENCH_NO_UPDATE_CHECK opt out (unless a mock API is configured).
+        let screenshot_run =
+            std::env::var_os("RUSTBENCH_SCREENSHOT").is_some() && std::env::var_os("RUSTBENCH_UPDATE_API_URL").is_none();
+        if app.update.auto_check && !screenshot_run && std::env::var_os("RUSTBENCH_NO_UPDATE_CHECK").is_none() {
+            app.update.start_check();
+        }
         if let Some(path) = initial {
             app.open_path(&path);
         } else if let Some(env_path) = std::env::var_os("RUSTBENCH_OPEN") {

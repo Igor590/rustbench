@@ -2,15 +2,16 @@
 
 ## Summary
 Native Rust rebuild of Blockbench 5.2.4 focused on the CPM (Customizable Player Models) workflow
-and on performance, with a Blockbench-style interface. Single ~18.8 MB release executable with an
+and on performance, with a Blockbench-style interface. Single ~19.0 MB release executable with an
 egui + wgpu editor, full `.cpmproject` / `.bbmodel` codecs, CPM animation **preview and editing**
 (animation list, keyframe list, timeline dock, bone/keyframe inspector, all seven CPM
 interpolators), CPM extrude slab rendering, six mesh/image exporters (OBJ + MTL + PNG, binary STL,
 glTF 2.0 embedded, Java Block/Item JSON, Bedrock geometry JSON, PNG), texture atlas packing,
 texture/UV editor with painting tools, **direct 3D painting on the model**, **texture resizing**
-(Scale and Canvas modes), **interactive move/resize/rotate gizmo** in the viewport, outliner with
-multi-selection and context menus, Edit/Paint/Animate modes, Blockbench dark palette and embedded
-Assistant / Font Awesome / Material Icons fonts.
+(Scale and Canvas modes), **interactive move/resize/rotate gizmo** in the viewport, **built-in
+update checker** (GitHub Releases check, release notes dialog, verified download and in-place
+executable swap with restart), outliner with multi-selection and context menus, Edit/Paint/Animate
+modes, Blockbench dark palette and embedded Assistant / Font Awesome / Material Icons fonts.
 
 Two real models ship as fixtures and cover the README, screenshots, tests and benchmarks:
 - **`red - BASE`** (`tests/fixtures/red_base.cpmproject`) — 133 cubes, 139 groups, 256x256 UV
@@ -42,8 +43,9 @@ Two real models ship as fixtures and cover the README, screenshots, tests and be
 | Viewport (camera, interactive gizmo, 3D paint, orbit axes, overlays) | `src/ui/viewport.rs` | Blockbench viewport controls / paint mode | done |
 | UV / Paint / Textures panels | `src/ui/texture_editor.rs` | Blockbench UV + Paint panels | done |
 | Animation panels + timeline | `src/ui/animations.rs` | Blockbench Animate mode / CPM animation frames + interpolator selector | done |
-| Dialogs (About, New, Settings, Resize Texture, Find & Replace, close, warnings, error) | `src/ui/dialogs.rs` | Blockbench `resizeDialog` | done |
-| CLI (`--info`, `--export`, `--export-cpm`, `--export-bbmodel`, `--bench`, `--new-*`) + GUI entry | `src/main.rs` | — | done |
+| Dialogs (About, New, Settings, Resize Texture, Update, Find & Replace, close, warnings, error) | `src/ui/dialogs.rs` | Blockbench `resizeDialog`; GitHub Releases REST API | done |
+| Update checker / installer | `src/update.rs` | GitHub `GET /repos/Igor590/rustbench/releases/latest`, semver 2.0 precedence | done, 8 unit tests + mock end-to-end run |
+| CLI (`--info`, `--export`, `--export-cpm`, `--export-bbmodel`, `--bench`, `--check-update`, `--new-*`) + GUI entry | `src/main.rs` | — | done |
 
 ## Fixtures
 - `tests/fixtures/red_base.cpmproject` — copy of the user's `red - BASE.cpmproject`: 133 cubes,
@@ -63,7 +65,9 @@ Two real models ship as fixtures and cover the README, screenshots, tests and be
 | Gate | Result |
 |---|---|
 | `cargo build --release` | PASS (0 warnings) |
-| `cargo test --release` | PASS — 51/51 (6 codec/round-trip + 13 renderer/scene + 19 editor actions + 13 parity) |
+| `cargo test --release` | PASS — 59/59 (8 update + 6 codec/round-trip + 13 renderer/scene + 19 editor actions + 13 parity) |
+| Update checker against live GitHub API (`rustbench --check-update`, before the v0.4.0 publish) | PASS — `current: v0.4.0`, `latest: v0.3.0`, exe asset 18,754,048 bytes with matching SHA-256, `up to date` |
+| Update end-to-end with local mock release (auto-check, dialog, curl download, size/SHA-256 verify, swap, installed dialog) | PASS — copied exe replaced by the mock payload, `.old` backup kept, installed dialog rendered |
 | Round-trip idempotence on both real fixtures (`red - BASE`, `ezy_Model`) | PASS |
 | `red - BASE` structure/flags test (`red_base_fixture_preserves_all_cubes`) | PASS |
 | `ezy_Model` structure/animations/effects test (`ezy_model_fixture_preserves_geometry_animations_and_effects`) | PASS |
@@ -96,6 +100,36 @@ texture size", "cannot manipulate cubes"):
   `Alt`) and Rotate (parent/world space, 15° snap, `Ctrl` for 1°) from a per-drag element
   snapshot, with a single undo step, a floating drag readout and no selection change when clicking
   the gizmo.
+
+Round 4 feature (built-in update checker, v0.4.0):
+- **Module** — `src/update.rs` (declared in `src/lib.rs`): semantic-version parsing and precedence
+  (`parse_version`, `compare_versions`, `is_newer`), GitHub release JSON parsing with exe/zip
+  assets and `digest: sha256:...` extraction (`parse_release`), HTTPS transport through the system
+  `curl.exe` with `CREATE_NO_WINDOW` (`http_get`, `http_download`, `fetch_latest_release`),
+  SHA-256 via `sha2` (`sha256_hex`, `sha256_file`, `verify_download`), in-place swap keeping
+  `rustbench.exe.old` (`swap_file`, `install_downloaded`, `cleanup_old_executable`), browser-open
+  and relaunch helpers, and the `UpdateManager` state machine (`Idle`, `Checking`, `UpToDate`,
+  `Available`, `Downloading`, `Installed`, `Error`) polled from a channel every frame so network
+  work never blocks the UI.
+- **Startup/manual flow** — `RustbenchApp::new` starts a silent check on launch (skipped with
+  `RUSTBENCH_NO_UPDATE_CHECK`, screenshot-only runs, or a saved preference). A newer release
+  opens the Update dialog automatically; the Help menu entry shows `Check for Updates...` /
+  `Update Available: vX.Y.Z` / `Downloading...` / `Update Installed: ... (restart)` and retries
+  from error states; About and Settings expose manual check buttons; the auto-check toggle is
+  persisted in `%APPDATA%\Rustbench\settings.json` (`load_auto_check` / `save_auto_check`).
+- **Dialog** — `src/ui/dialogs.rs::update_dialog`: checking spinner, up-to-date state, available
+  release with version/date/scrollable notes, **Download & Install**, **Open Release Page**,
+  **Later**; downloading state; installed state with **Restart now** (reopens the project when
+  clean, warns when dirty); error state with retry. The download worker verifies byte size and
+  SHA-256 before `swap_file`, then copies the new executable into the running binary's path.
+- **CLI** — `rustbench --check-update` runs the same fetch/parse/compare path and prints current
+  version, latest release, exe asset size/digest and update status.
+- **Dependencies** — `sha2 = "0.11.3"` added with `cargo add` (pulls `digest`, `block-buffer`,
+  `crypto-common`, `cpufeatures`, `hybrid-array`, `typenum`, `const-oid`); no async runtime.
+- **Tests** — 8 unit tests in `src/update.rs` plus end-to-end verification against a local mock
+  release server (auto-check → available dialog with `ezy_Model` loaded; auto-download → verified
+  install over a copied exe → installed dialog; target replaced and `rustbench.exe.old` kept)
+  and live GitHub API check via `--check-update`.
 
 Fixed while implementing parity:
 - CPM duplicate group names could collide with literal names (`pupila`, `pupila` -> `pupila1`,
@@ -164,21 +198,24 @@ Notes from the `red - BASE` fixture:
 - `project.png` — Project tab: name, format CPM, 4096x4096 resolution, CPM settings and
   statistics (100 cubes, 106 groups, 6 root parts, 1 texture).
 - `textures.png` — Textures tab with `skin` thumbnail (512x512, 1x) and export buttons.
+- `docs/screenshots/update.png` — Update dialog (v0.4.0 build, simulated v0.5.0 release served
+  by a local mock endpoint, `ezy_Model` loaded): version/date, release notes, Download & Install,
+  Open Release Page and Later.
 
 The old top-level `docs/screenshots/*.png` captures were replaced by `docs/screenshots/ezy/`.
 
 ## Benchmarks (release, Windows, `--bench <fixture> 300`)
 | Fixture | Import median (avg) | Export median (avg) |
 |---|---|---|
-| `red_base.cpmproject` | **5.58 ms** (5.63 ms) | **2.84 ms** (2.95 ms) |
-| `ezy_model.cpmproject` | **6.40 ms** (6.24 ms) | **3.28 ms** (3.34 ms) |
+| `red_base.cpmproject` | **5.69 ms** (5.89 ms) | **2.97 ms** (3.08 ms) |
+| `ezy_model.cpmproject` | **6.55 ms** (6.62 ms) | **3.42 ms** (3.65 ms) |
 
 `--info` on `ezy_Model.cpmproject`: 100 cubes, 106 groups, 1 texture (512x512, UV 4096x4096,
 21 366 bytes PNG), 6 root parts, 14 CPM animations, 1 extra file, 0 warnings, load 7.9 ms.
 
 Editor frame (release, `red - BASE`): mesh rebuild 1.24–1.40 ms, CPU render submission
-0.09–0.22 ms, steady 144 FPS / 6.75–7.22 ms frame time. Release binary **18,754,048 bytes**
-(17.9 MiB).
+0.09–0.22 ms, steady 144 FPS / 6.75–7.22 ms frame time. Release binary **18,968,576 bytes**
+(18.1 MiB).
 
 ## Known gaps (not done and why)
 - **Generic JavaScript plugin runtime** — not feasible in a native Rust rebuild without embedding
@@ -199,6 +236,12 @@ Editor frame (release, `red - BASE`): mesh rebuild 1.24–1.40 ms, CPU render su
   and Canvas (top-left pad/crop, transparent fill) up to 4096 px, without Blockbench's animated
   texture frame count or crop fill color/repeat options; 3D paint interpolates strokes in texture
   space, so a drag across separate UV islands paints a line between them.
+- **Auto-update** — checks GitHub Releases over HTTPS with the system `curl.exe`, downloads the
+  full `rustbench.exe` asset (no incremental/delta patches) and swaps it beside the running
+  executable, so the executable's folder must be writable and a release must attach an `.exe`
+  asset; integrity checks rely on the asset SHA-256 digest from the GitHub API over HTTPS (no
+  Authenticode/code-signing verification). Only the auto-check preference is persisted; other
+  settings reset per launch.
 - **UI parity** — rebuilt in egui, not pixel-identical; generic Blockbench paint layers/texture
   groups and some panels are simplified.
 - **Gate scripts** — `verify_gate.py` / `leaf_order.py` not executed (no Python/Node).

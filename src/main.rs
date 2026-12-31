@@ -15,7 +15,8 @@ fn usage() -> &'static str {
        rustbench --export <fmt> <in> <out>             export obj|stl|gltf|java|bedrock|png\n\
        rustbench --new-cpm <out.cpmproject>            write a fresh CPM starter project\n\
        rustbench --new-bbmodel <out.bbmodel>           write a fresh bbmodel project\n\
-       rustbench --bench <file> [iterations]           time import/export round trips\n"
+       rustbench --bench <file> [iterations]           time import/export round trips\n\
+       rustbench --check-update                        check GitHub Releases for a newer version\n"
 }
 
 fn cmd_info(path: &PathBuf) -> anyhow::Result<()> {
@@ -98,6 +99,25 @@ fn cmd_new_bbmodel(out: &PathBuf) -> anyhow::Result<()> {
     let text = io::bbmodel::export_bbmodel(&p)?;
     std::fs::write(out, text)?;
     println!("wrote starter bbmodel to {}", out.display());
+    Ok(())
+}
+
+fn cmd_check_update() -> anyhow::Result<()> {
+    let current = rustbench::update::CURRENT_VERSION;
+    println!("current: v{current}");
+    let release = rustbench::update::fetch_latest_release().map_err(|e| anyhow::anyhow!(e))?;
+    println!("latest: v{} ({})", release.version, release.html_url);
+    if let Some(exe) = &release.exe {
+        match &exe.sha256 {
+            Some(hash) => println!("asset: {} ({} bytes, sha256 {hash})", exe.name, exe.size),
+            None => println!("asset: {} ({} bytes)", exe.name, exe.size),
+        }
+    }
+    if rustbench::update::is_newer(current, &release.version) {
+        println!("update available: v{}", release.version);
+    } else {
+        println!("up to date");
+    }
     Ok(())
 }
 
@@ -186,6 +206,7 @@ fn run() -> anyhow::Result<()> {
         [flag, fmt, input, output] if flag == "--export" => cmd_export(fmt, &PathBuf::from(input), &PathBuf::from(output)),
         [flag, out] if flag == "--new-cpm" => cmd_new_cpm(&PathBuf::from(out)),
         [flag, out] if flag == "--new-bbmodel" => cmd_new_bbmodel(&PathBuf::from(out)),
+        [flag] if flag == "--check-update" => cmd_check_update(),
         [flag, path] if flag == "--bench" => cmd_bench(&PathBuf::from(path), 50),
         [flag, path, iters] if flag == "--bench" => {
             let n: usize = iters.parse().unwrap_or(50).max(1);

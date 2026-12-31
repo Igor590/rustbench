@@ -26,6 +26,7 @@ pub enum RightTab {
 pub fn show(app: &mut RustbenchApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     app.fps.tick();
+    app.update.poll();
     app.frame_count = app.frame_count.wrapping_add(1);
     let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
 

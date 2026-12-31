@@ -86,9 +86,10 @@
 - [x] wgpu renderer + checkerboard background -> `src/render/gpu.rs`: screenshots `docs/screenshots/ezy/{editor,paint}.png`
 - [x] CPM animation sampling -> `src/app.rs::sample_cpm_animation` + `src/anim.rs`: 8 tests pass
 - [x] Editor state/undo/file ops/actions -> `src/app.rs`: `tests/editing.rs` 19/19 + manual GUI run + screenshots (v0.3.0 adds 3D paint, texture resize, interactive gizmo)
+- [x] Update checker/installer -> `src/update.rs` + `src/ui/dialogs.rs`: 8 unit tests, live GitHub API `--check-update`, mock release end-to-end (check, download, SHA-256 verify, swap, installed dialog)
 
 ### Entrypoint, IPC, UI
-- [x] CLI + GUI entry -> `src/main.rs`: `--info`, `--bench`, `--export`, `--export-*`, GUI launch with file arg
+- [x] CLI + GUI entry -> `src/main.rs`: `--info`, `--bench`, `--export`, `--export-*`, `--check-update`, GUI launch with file arg
 - [x] egui panels (toolbar, outliner, viewport, properties, texture editor, animations, dialogs) -> `src/ui/*`: screenshots
 <!-- /gate -->
 
@@ -120,9 +121,13 @@
 - Exported files were validated structurally in tests and by manual CLI runs; they were not opened
   in Minecraft, Blockbench or a third-party glTF viewer in this environment.
 - `.cpmmodel` binary files are not imported (out of scope; `.cpmproject` and `.bbmodel` are supported).
+- The update Restart button was not clicked in the automated run; the download/verify/swap path
+  was exercised end to end with a mock release (installed dialog shown, exe replaced, `.old`
+  backup kept) and the live GitHub API was checked with `--check-update`. A real self-update from
+  v0.4.0 to a later release was not available to test.
 
 ## 7. Final gate
 `python3 <skill>/scripts/verify_gate.py --root .` — not runnable here (no Python). Manual gate:
-release build OK with 0 warnings, 51/51 tests pass (6 codec + 13 scene + 19 editing + 13 parity),
+release build OK with 0 warnings, 59/59 tests pass (8 update + 6 codec + 13 scene + 19 editing + 13 parity),
 zero `unwrap`/`expect`/`todo!`/`panic!`/`unsafe` in `src/`, 5/5 screenshot states captured at
 1440x900 (`editor`, `paint`, `animate`, `project`, `textures`) with `ezy_Model`.

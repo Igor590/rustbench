@@ -6,3 +6,4 @@ pub mod io;
 pub mod model;
 pub mod render;
 pub mod ui;
+pub mod update;
