@@ -133,6 +133,6 @@ fixture = "tests/fixtures/red_base.cpmproject"
 
 [ui]
 enabled = true
-original = "docs/screenshots/red-base"
-port = "docs/screenshots/red-base"
+original = "docs/screenshots"
+port = "docs/screenshots"
 states = ["editor.png", "paint.png", "animate.png", "project.png", "textures.png"]

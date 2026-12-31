@@ -56,7 +56,7 @@ shipped in the repository as `tests/fixtures/red_base.cpmproject`.
 | Zip layout/schema vs CPM expectations | PASS |
 | Editor action tests (`tests/editing.rs`, headless `RustbenchApp::headless`) | PASS 14/14 |
 | No `unwrap()`, `expect()`, `todo!()`, `unimplemented!()`, `panic!()`, `unsafe` in `src/` | PASS |
-| Screenshot regression (5 states at 1440x900) | PASS — `docs/screenshots/red-base/{editor,paint,animate,project,textures}.png` |
+| Screenshot regression (5 states at 1440x900) | PASS — `docs/screenshots/{editor,paint,animate,project,textures}.png` |
 | `verify_gate.py` / `leaf_order.py` | NOT RUN — Python/Node unavailable in this environment |
 
 Fixed while adding the editor action tests:
@@ -94,7 +94,7 @@ Notes from the `red - BASE` fixture:
 - **Animate**: timeline dock (transport, ruler, frame bands, playhead scrub, keyframe diamonds,
   zoom, frame add/remove).
 
-## Screenshots (`docs/screenshots/red-base/`, 1440x900, release build)
+## Screenshots (`docs/screenshots/`, 1440x900, release build)
 - `editor.png` — `red - BASE`, Edit mode, cube selected, Transform tab, UV overlay; 1440x900.
 - `paint.png` — `red - BASE`, Paint mode, paint canvas, brush/color panel, textured viewport.
 - `project.png` — `red - BASE`, Project tab: format, resolution, CPM settings and statistics

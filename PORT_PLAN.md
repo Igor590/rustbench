@@ -25,7 +25,7 @@
 | Ray picking + group preference + hidden cubes | `picking_hits_front_of_head_and_misses_empty_space`, `hidden_cubes_are_not_drawn_or_picked` |
 | Orbit camera + projection (RMB orbit, MMB pan, wheel zoom, LMB select) | `camera_projection_round_trip`, screenshot regression |
 | CPM animation sampling (additive/absolute, interpolation, visibility) | `additive_animation_sampling_uses_cpm_to_blockbench_signs`, `animation_sampling_interpolates_and_handles_visibility` |
-| 3D viewport rendering (wgpu offscreen, checkerboard background, egui texture, gizmo, orbit axes) | screenshot regression `docs/screenshots/red-base/{editor,paint}.png` from `red - BASE` |
+| 3D viewport rendering (wgpu offscreen, checkerboard background, egui texture, gizmo, orbit axes) | screenshot regression `docs/screenshots/{editor,paint}.png` from `red - BASE` |
 | Selection / clipboard (copy, cut, paste with +1 X offset, group subtree cloning, unique names) | `editing.rs::copy_paste_clones_cube_with_offset_and_unique_name`, `copy_paste_clones_group_subtree` |
 | Delete with locks + parent selection, duplicate, select all/none/invert | `editing.rs::delete_respects_locks_and_selects_parent` |
 | Rotate ±90, flip in place / around origin, center pivots, face UV rotation, Box UV toggle | `editing.rs::rotate_selected_90_degrees_swaps_bounds_and_reverses`, `flip_selected_mirrors_two_cube_selection_in_place`, `flags_uv_toggles_and_pivot_center` |
@@ -35,7 +35,7 @@
 | CPM animation editing: create/delete animation, add/update/reset/delete keyframe, edit pos/rot/scale/show, add/remove frame | `editing.rs::animation_keyframe_add_edit_remove_and_frames`, `animation_create_and_delete` |
 | Paint tools: pixel, brush, eraser, bucket fill, picker, mirror flag, texture ops (flip/rotate/invert/grayscale/clear) + undo | `editing.rs::texture_operations_are_self_inverse_and_undoable`, `painting_brush_flood_fill_and_picker_pixels` |
 | Modes Edit / Paint / Animate and right-panel tab state | `editing.rs::modes_switch_and_keep_right_tab_consistent`, screenshots |
-| Outliner, properties tabs, textures list, timeline, dialogs, settings | screenshots `docs/screenshots/red-base/{editor,paint,animate,project,textures}.png` |
+| Outliner, properties tabs, textures list, timeline, dialogs, settings | screenshots `docs/screenshots/{editor,paint,animate,project,textures}.png` |
 | Featured model `red - BASE` fidelity | `cpm_roundtrip_preserves_geometry_and_effects`, `cpm_to_bbmodel_to_cpm_roundtrip`, `red_base_fixture_preserves_all_cubes`, `editing.rs::project_meta_roundtrip_keeps_cpm_fields` |
 | CLI: `--info`, `--export-cpm`, `--export-bbmodel`, `--new-cpm`, `--new-bbmodel`, `--bench` | manual runs recorded in `DELIVERY_REPORT.md` |
 
@@ -69,7 +69,7 @@
 
 ### Core and integration
 - [x] bbmodel v5 codec -> `src/io/bbmodel.rs`: `cpm_to_bbmodel_to_cpm_roundtrip`, pass
-- [x] wgpu renderer + checkerboard background -> `src/render/gpu.rs`: screenshots `docs/screenshots/red-base/{editor,paint}.png`
+- [x] wgpu renderer + checkerboard background -> `src/render/gpu.rs`: screenshots `docs/screenshots/{editor,paint}.png`
 - [x] CPM animation sampling -> `src/app.rs::sample_cpm_animation`: 2 tests pass
 - [x] Editor state/undo/file ops/actions -> `src/app.rs`: `tests/editing.rs` 14/14 + manual GUI run + screenshots
 
@@ -87,7 +87,7 @@
 - [x] Each screen and state compared at the same size: 1440x900 against `out/bb_edit_1440_sel.png`,
   `out/bb_paint.png`, `out/bb_animate.png` — menu bar 30 px, tab bar 34 px with 232 px project tab
   and Edit/Paint/Animate selector, left sidebar 332/366 px, right sidebar ~314 px, outliner rows
-  28 px, 40 px toolbar, 26 px status bar; see `docs/screenshots/red-base/`.
+  28 px, 40 px toolbar, 26 px status bar; see `docs/screenshots/`.
 - [x] Window: 1440x900 default, minimum 1024x640, native title bar with dirty-state title
 - [ ] Tray, menus, global shortcuts, single instance: out of scope (in-app menu bar + shortcuts
   Ctrl+Z/Y/S/O/N/D/C/X/V/A/F, Del, F2, F, Space, K, `+`, 1/2/3, Esc)
