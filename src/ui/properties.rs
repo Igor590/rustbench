@@ -165,7 +165,25 @@ pub fn show(app: &mut RustbenchApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
     if app.ui.right_tab == RightTab::Animations {
         tabs.push((RightTab::Animations, "ANIMATIONS", 96.0));
     }
-    for (tab, label, w) in tabs {
+    // Four tabs do not fit the default panel width at 13 px; shrink the strip
+    // to the text widths so the last tab is not clipped by the panel edge.
+    let compact = tabs.len() > 3;
+    let (font_size, pad_left) = if compact { (11.5, 8.0) } else { (13.0, 10.0) };
+    let natural: Vec<f32> = tabs
+        .iter()
+        .map(|(tab, label, w)| {
+            if compact {
+                let title = if app.ui.right_tab == *tab { label.chars().count() + 2 } else { label.chars().count() };
+                (pad_left + title as f32 * font_size * 0.62 + 6.0).max(40.0)
+            } else {
+                *w
+            }
+        })
+        .collect();
+    let natural_sum: f32 = natural.iter().sum();
+    let fit = if compact { ((header_rect.width() - 22.0) / natural_sum).min(1.0) } else { 1.0 };
+    let widths: Vec<f32> = natural.iter().map(|w| w * fit).collect();
+    for ((tab, label, _), w) in tabs.into_iter().zip(widths) {
         let r = Rect::from_min_size(Pos2::new(x, header_rect.top()), Vec2::new(w, header_h));
         let resp = ui.interact(r, ui.scope_id().with(("right_tab", label)), Sense::click());
         let selected = app.ui.right_tab == tab;
@@ -177,27 +195,29 @@ pub fn show(app: &mut RustbenchApp, ui: &mut egui::Ui, _ctx: &egui::Context) {
             let bar = Rect::from_min_size(Pos2::new(r.left() + 3.0, r.top() + 6.0), Vec2::new(3.0, header_h - 12.0));
             p.rect_filled(bar, CornerRadius::same(2), t::ACCENT);
             p.text(
-                Pos2::new(r.left() + 12.0, r.center().y),
+                Pos2::new(r.left() + pad_left, r.center().y),
                 Align2::LEFT_CENTER,
                 label,
-                FontId::proportional(13.0),
+                FontId::proportional(font_size),
                 t::TEXT_LIGHT,
             );
             // Kebab menu next to the selected tab title.
-            p.text(
-                Pos2::new(r.left() + 12.0 + label.chars().count() as f32 * 7.8 + 9.0, r.center().y),
-                Align2::CENTER_CENTER,
-                t::mi::MORE_VERT,
-                FontId::new(15.0, t::material()),
-                t::TEXT_SUBTLE,
-            );
+            if !compact {
+                p.text(
+                    Pos2::new(r.left() + 12.0 + label.chars().count() as f32 * 7.8 + 9.0, r.center().y),
+                    Align2::CENTER_CENTER,
+                    t::mi::MORE_VERT,
+                    FontId::new(15.0, t::material()),
+                    t::TEXT_SUBTLE,
+                );
+            }
         } else {
             let col = if resp.hovered() { t::TEXT } else { t::TEXT_SUBTLE };
             p.text(
-                Pos2::new(r.left() + 10.0, r.center().y),
+                Pos2::new(r.left() + pad_left, r.center().y),
                 Align2::LEFT_CENTER,
                 label,
-                FontId::proportional(13.0),
+                FontId::proportional(font_size),
                 col,
             );
         }

@@ -1,13 +1,21 @@
-//! CPM animation interpolation: faithful port of the interpolator classes in
-//! `com.tom.cpm.shared.animation.interpolator` (CustomPlayerModels).
+//! CPM animation interpolation, editor animation metadata and animated
+//! textures: faithful ports of the relevant classes in
+//! `com.tom.cpm.shared.animation` and `com.tom.cpm.shared.editor.anim`
+//! (CustomPlayerModels).
 //!
 //! CPM samples an animation at `step = (time % duration) / duration * frames`
 //! through one interpolator per channel: the whole per-frame value array is
 //! handed to the interpolator together with a setup operator (rotations are
 //! unwrapped so 350 deg -> 10 deg takes the short way around).
 //!
-//! This module only implements the numeric kernels; the animation JSON
-//! parsing lives in `app::sample_cpm_animation`.
+//! The numeric kernels live here alongside the editor-format metadata parser
+//! (`AnimationsLoaderV1` rules) and the animated-texture compositor
+//! (`AnimatedTex` / `AnimatedTexture`); the per-channel animation JSON parsing
+//! lives in `app::sample_cpm_animation`.
+
+use std::collections::HashMap;
+
+use serde_json::Value;
 
 /// Interpolator kinds supported by CPM (`InterpolatorType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,4 +344,469 @@ pub fn is_looping(kind: InterpKind) -> bool {
 /// True when the kind computes a cubic spline over the whole frame array.
 pub fn is_spline(kind: InterpKind) -> bool {
     kind.is_spline()
+}
+
+// ---------------------------------------------------------------------------
+// CPM editor animation metadata (`AnimationsLoaderV1` rules)
+// ---------------------------------------------------------------------------
+
+/// `VanillaPose` entries in CPM's enum order. File names are matched with
+/// `starts_with` in this order, so keep the list aligned with
+/// `com.tom.cpm.shared.animation.VanillaPose`. The bool marks poses driven by
+/// an `AnimationState` getter (bow pullback, attack time, health, ...) instead
+/// of the wall clock.
+const VANILLA_POSES: &[(&str, bool)] = &[
+    ("custom", false),
+    ("standing", false),
+    ("walking", false),
+    ("running", false),
+    ("sneaking", false),
+    ("swimming", false),
+    ("falling", false),
+    ("sleeping", false),
+    ("riding", false),
+    ("flying", false),
+    ("dying", false),
+    ("skull_render", false),
+    ("global", false),
+    ("creative_flying", false),
+    ("eating_left", false),
+    ("eating_right", false),
+    ("retro_swimming", false),
+    ("jumping", false),
+    ("sneak_walk", false),
+    ("punch_left", true),
+    ("punch_right", true),
+    ("armor_head", false),
+    ("armor_body", false),
+    ("armor_legs", false),
+    ("armor_boots", false),
+    ("wearing_elytra", false),
+    ("bow_left", true),
+    ("bow_right", true),
+    ("crossbow_left", false),
+    ("crossbow_right", false),
+    ("crossbow_ch_left", true),
+    ("crossbow_ch_right", true),
+    ("trident_left", false),
+    ("trident_right", false),
+    ("trident_spin", false),
+    ("spyglass_left", false),
+    ("spyglass_right", false),
+    ("holding_left", false),
+    ("holding_right", false),
+    ("wearing_skull", false),
+    ("blocking_left", false),
+    ("blocking_right", false),
+    ("parrot_left", false),
+    ("parrot_right", false),
+    ("hurt", false),
+    ("on_fire", false),
+    ("freezing", false),
+    ("on_ladder", false),
+    ("climbing_on_ladder", false),
+    ("speaking", true),
+    ("toot_horn_left", false),
+    ("toot_horn_right", false),
+    ("in_gui", false),
+    ("first_person_mod", false),
+    ("voice_muted", false),
+    ("vr_first_person", false),
+    ("vr_third_person_sitting", false),
+    ("vr_third_person_standing", false),
+    ("first_person_hand", false),
+    ("health", true),
+    ("hunger", true),
+    ("air", true),
+    ("in_menu", false),
+    ("invisible", false),
+    ("light", true),
+    ("head_rotation_yaw", true),
+    ("head_rotation_pitch", true),
+    ("brush_left", false),
+    ("brush_right", false),
+    ("crawling", false),
+    ("spear_left", false),
+    ("spear_right", false),
+];
+
+/// CPM editor animation type, derived from the file name prefix (`v_`, `c_`,
+/// `g_`) and the `$layer$` / `$value$` / `$pre$` / `$post$` display-name
+/// prefixes used by `AnimationsLoaderV1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpmAnimKind {
+    Pose,
+    CustomPose,
+    Gesture,
+    Layer,
+    ValueLayer,
+    Setup,
+    Finish,
+    Unknown,
+}
+
+impl CpmAnimKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            CpmAnimKind::Pose => "POSE",
+            CpmAnimKind::CustomPose => "CUSTOM POSE",
+            CpmAnimKind::Gesture => "GESTURE",
+            CpmAnimKind::Layer => "LAYER",
+            CpmAnimKind::ValueLayer => "VALUE LAYER",
+            CpmAnimKind::Setup => "PRE",
+            CpmAnimKind::Finish => "POST",
+            CpmAnimKind::Unknown => "UNKNOWN",
+        }
+    }
+
+    pub fn is_staged(self) -> bool {
+        matches!(self, CpmAnimKind::Setup | CpmAnimKind::Finish)
+    }
+}
+
+/// Parsed CPM editor animation metadata, matching the defaults used by
+/// `AnimationsLoaderV1.loadAnimation`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CpmAnimMeta {
+    pub kind: CpmAnimKind,
+    /// Display name with `$layer$`/`$value$`/`$pre$`/`$post$` stripped; uses
+    /// the cleaned file stem when the JSON `name` is empty.
+    pub display_name: String,
+    pub raw_name: String,
+    /// Vanilla pose id (lower-case) when `kind == Pose` and the file name
+    /// matched a `VanillaPose` entry.
+    pub pose: Option<&'static str>,
+    /// The pose/value is driven by a state parameter instead of time.
+    pub dynamic_pose: bool,
+    pub additive: bool,
+    pub looping: bool,
+    pub command: bool,
+    pub layer_controlled: bool,
+    pub must_finish: bool,
+    pub hidden: bool,
+    pub is_property: bool,
+    pub interpolate_value: bool,
+    pub priority: i32,
+    pub order: i32,
+    pub layer_default: f32,
+    pub max_value: i32,
+    pub group: Option<String>,
+}
+
+impl CpmAnimMeta {
+    /// True for value layers and dynamic vanilla poses: CPM drives their frame
+    /// position from a 0..1 state/value parameter, not from the clock.
+    pub fn is_dynamic(&self) -> bool {
+        self.kind == CpmAnimKind::ValueLayer || (self.kind == CpmAnimKind::Pose && self.dynamic_pose)
+    }
+
+    pub fn dynamic_label(&self) -> &'static str {
+        if self.kind == CpmAnimKind::ValueLayer { "Layer value" } else { "Pose parameter" }
+    }
+
+    /// Short badge text for lists, e.g. `POSE · BOW_RIGHT` or `VALUE LAYER`.
+    pub fn badge(&self) -> String {
+        match self.kind {
+            CpmAnimKind::Pose => match self.pose {
+                Some(p) => format!("POSE · {}", p.to_ascii_uppercase()),
+                None => "POSE".to_string(),
+            },
+            other => other.label().to_string(),
+        }
+    }
+
+    /// Effective runtime value range: CPM treats `maxValue == 0` as 255.
+    pub fn value_max(&self) -> u32 {
+        if self.max_value == 0 { 255 } else { self.max_value.max(0) as u32 }
+    }
+}
+
+/// Human-readable fallback name for CPM animation files without a `name`
+/// field: strips the `v_` / `v_global_` prefix and the trailing UUID.
+pub fn clean_file_stem(file: &str) -> String {
+    let stem = file.rsplit('/').next().unwrap_or(file);
+    let stem = stem.strip_suffix(".json").unwrap_or(stem);
+    let stem = stem.trim_start_matches("v_global_").trim_start_matches("v_");
+    let stem = if let Some((head, _)) = stem.split_once("__") {
+        head
+    } else if let Some((head, tail)) = stem.rsplit_once('_') {
+        if tail.len() == 36 && tail.matches('-').count() == 4 { head } else { stem }
+    } else {
+        stem
+    };
+    stem.trim_end_matches('_').to_string()
+}
+
+fn json_bool(v: &Value, key: &str, default: bool) -> bool {
+    v.get(key).and_then(|x| x.as_bool()).unwrap_or(default)
+}
+
+fn json_i32(v: &Value, key: &str, default: i32) -> i32 {
+    v.get(key)
+        .and_then(|x| {
+            x.as_i64().or_else(|| x.as_f64().map(|f| f.round() as i64)).or_else(|| x.as_str().and_then(|s| s.parse().ok()))
+        })
+        .map(|n| n as i32)
+        .unwrap_or(default)
+}
+
+fn json_f32(v: &Value, key: &str, default: f32) -> f32 {
+    v.get(key).and_then(|x| x.as_f64()).map(|f| f as f32).unwrap_or(default)
+}
+
+/// Classifies a CPM editor animation exactly like `AnimationsLoaderV1`:
+/// `v_<pose>...` is a vanilla pose (prefix-matched against `VanillaPose` in
+/// enum order), `c_...` a custom pose, and `g_...` a gesture, layer, value
+/// layer, setup or finish animation depending on the `name` prefix.
+pub fn anim_meta(file: &str, v: &Value) -> CpmAnimMeta {
+    let raw_name = v.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+    let base = file.rsplit('/').next().unwrap_or(file);
+    let stem = base.strip_suffix(".json").unwrap_or(base);
+    let (prefix, rest) = match stem.split_once('_') {
+        Some((p, r)) => (p, r),
+        None => (stem, ""),
+    };
+
+    let mut kind = CpmAnimKind::Unknown;
+    let mut display_name = raw_name.clone();
+    let mut pose: Option<&'static str> = None;
+    let mut dynamic_pose = false;
+
+    match prefix {
+        "v" => {
+            let pose_name = rest.strip_suffix(".json").unwrap_or(rest);
+            for (name, dynamic) in VANILLA_POSES {
+                if pose_name.starts_with(name) {
+                    pose = Some(*name);
+                    dynamic_pose = *dynamic;
+                    kind = CpmAnimKind::Pose;
+                    break;
+                }
+            }
+        }
+        "c" => {
+            kind = CpmAnimKind::CustomPose;
+        }
+        "g" => {
+            let (k, stripped) = if let Some(s) = raw_name.strip_prefix("$layer$") {
+                (CpmAnimKind::Layer, s)
+            } else if let Some(s) = raw_name.strip_prefix("$value$") {
+                (CpmAnimKind::ValueLayer, s)
+            } else if let Some(s) = raw_name.strip_prefix("$pre$") {
+                (CpmAnimKind::Setup, s)
+            } else if let Some(s) = raw_name.strip_prefix("$post$") {
+                (CpmAnimKind::Finish, s)
+            } else {
+                (CpmAnimKind::Gesture, raw_name.as_str())
+            };
+            kind = k;
+            display_name = stripped.to_string();
+        }
+        _ => {}
+    }
+    if display_name.is_empty() {
+        display_name = clean_file_stem(file);
+    }
+
+    let group = v
+        .get("group")
+        .and_then(|g| g.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    CpmAnimMeta {
+        kind,
+        display_name,
+        raw_name,
+        pose,
+        dynamic_pose,
+        additive: json_bool(v, "additive", false),
+        looping: json_bool(v, "loop", false),
+        command: json_bool(v, "command", false),
+        layer_controlled: json_bool(v, "layerControlled", true),
+        must_finish: json_bool(v, "mustFinish", false),
+        hidden: json_bool(v, "hidden", false),
+        is_property: json_bool(v, "isProperty", false),
+        interpolate_value: json_bool(v, "interpolateVal", true),
+        priority: json_i32(v, "priority", 0),
+        order: json_i32(v, "order", 0),
+        layer_default: json_f32(v, "layerDefault", 0.0),
+        max_value: json_i32(v, "maxValue", 100),
+        group,
+    }
+}
+
+/// CPM's `VanillaPose.DYNAMIC_DURATION_MUL` / `DIVISION` remap used by
+/// `EditorAnim.animate` for value layers and state-driven poses: the 0..1
+/// parameter becomes `(int)(v * 1000) % 1001 / 1001 * frames`.
+pub fn dynamic_step(param: f32, frames: usize) -> f64 {
+    if frames == 0 {
+        return 0.0;
+    }
+    const MUL: i64 = 1000;
+    const DIV: i64 = 1001;
+    let dd = (param.clamp(0.0, 1.0) as f64 * MUL as f64) as i64;
+    let remapped = dd.rem_euclid(DIV);
+    remapped as f64 / DIV as f64 * frames as f64
+}
+
+// ---------------------------------------------------------------------------
+// CPM animated textures (`TexturesLoaderV1` / `AnimatedTex` / `AnimatedTexture`)
+// ---------------------------------------------------------------------------
+
+/// One animated texture region from `config.json`'s `textures.<sheet>.anim[]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnimatedRegion {
+    pub frame_time: u32,
+    pub frame_count: u32,
+    pub start: [i32; 2],
+    pub size: [i32; 2],
+    pub from: [i32; 2],
+    pub an_x: bool,
+    pub interpolate: bool,
+}
+
+fn parse_i32(v: Option<&Value>) -> i32 {
+    v.and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f.round() as i64))).unwrap_or(0) as i32
+}
+
+fn parse_vec2i(v: Option<&Value>) -> [i32; 2] {
+    let Some(o) = v.and_then(|x| x.as_object()) else { return [0, 0] };
+    [parse_i32(o.get("x")), parse_i32(o.get("y"))]
+}
+
+/// Parses the `textures` section of a CPM `config.json` into animated regions
+/// per texture sheet (`skin`, `cape`, ...). Sheets without regions are omitted.
+pub fn animated_regions(textures_section: Option<&Value>) -> HashMap<String, Vec<AnimatedRegion>> {
+    let mut out: HashMap<String, Vec<AnimatedRegion>> = HashMap::new();
+    let Some(obj) = textures_section.and_then(|s| s.as_object()) else { return out };
+    for (sheet, section) in obj {
+        let Some(list) = section.get("anim").and_then(|a| a.as_array()) else { continue };
+        let mut regions = Vec::new();
+        for entry in list {
+            let Some(map) = entry.as_object() else { continue };
+            let region = AnimatedRegion {
+                frame_time: parse_i32(map.get("frameTime")).max(0) as u32,
+                frame_count: parse_i32(map.get("frameCount")).max(0) as u32,
+                start: parse_vec2i(map.get("start")),
+                size: parse_vec2i(map.get("size")),
+                from: parse_vec2i(map.get("from")),
+                an_x: map.get("anX").and_then(|x| x.as_bool()).unwrap_or(false),
+                interpolate: map.get("interpolate").and_then(|x| x.as_bool()).unwrap_or(false),
+            };
+            regions.push(region);
+        }
+        if !regions.is_empty() {
+            out.insert(sheet.clone(), regions);
+        }
+    }
+    out
+}
+
+/// Returns a copy of `base` (RGBA8) with every animated region composited at
+/// `time_ms`, mirroring `AnimatedTex.apply` / `AnimatedTexture.copyTexture*`.
+pub fn apply_animated_regions(
+    base: &[u8],
+    width: u32,
+    height: u32,
+    regions: &[AnimatedRegion],
+    time_ms: f64,
+) -> Vec<u8> {
+    let mut out = base.to_vec();
+    if width == 0 || height == 0 || base.len() != (width as usize) * (height as usize) * 4 {
+        return out;
+    }
+    let time = if time_ms.is_finite() { time_ms.max(0.0) } else { 0.0 };
+    for region in regions {
+        if region.frame_count == 0 || region.frame_time == 0 || region.size[0] <= 0 || region.size[1] <= 0 {
+            continue;
+        }
+        let fc = region.frame_count as i64;
+        let ft = region.frame_time as f64;
+        let frame = ((time / ft).floor() as i64).rem_euclid(fc);
+        if region.interpolate {
+            let frac = ((time % ft) / ft) as f32;
+            copy_region_interpolated(&mut out, base, width, height, region, frame as f32 + frac);
+        } else {
+            copy_region_frame(&mut out, base, width, height, region, frame);
+        }
+    }
+    out
+}
+
+fn copy_region_frame(dst: &mut [u8], src: &[u8], width: u32, height: u32, r: &AnimatedRegion, frame: i64) {
+    let (sx, sy) = (r.size[0] as i64, r.size[1] as i64);
+    let ax = if r.an_x { r.from[0] as i64 + sx * frame } else { r.from[0] as i64 };
+    let ay = if r.an_x { r.from[1] as i64 } else { r.from[1] as i64 + sy * frame };
+    for y in 0..sy {
+        let y1 = ay + y;
+        let y2 = r.start[1] as i64 + y;
+        if y1 < 0 || y1 >= height as i64 || y2 < 0 || y2 >= height as i64 {
+            continue;
+        }
+        for x in 0..sx {
+            let x1 = ax + x;
+            let x2 = r.start[0] as i64 + x;
+            if x1 < 0 || x1 >= width as i64 || x2 < 0 || x2 >= width as i64 {
+                continue;
+            }
+            let si = ((y1 as u32 * width + x1 as u32) * 4) as usize;
+            let di = ((y2 as u32 * width + x2 as u32) * 4) as usize;
+            dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+        }
+    }
+}
+
+fn copy_region_interpolated(
+    dst: &mut [u8],
+    src: &[u8],
+    width: u32,
+    height: u32,
+    r: &AnimatedRegion,
+    t: f32,
+) {
+    let fc = r.frame_count as i64;
+    let frame = (t.floor() as i64).rem_euclid(fc);
+    let next = (frame + 1) % fc;
+    let sub = 1.0 - (t - t.floor());
+    let (sx, sy) = (r.size[0] as i64, r.size[1] as i64);
+    let (axf, axs, ayf, ays) = if r.an_x {
+        (
+            r.from[0] as i64 + sx * frame,
+            r.from[0] as i64 + sx * next,
+            r.from[1] as i64,
+            r.from[1] as i64,
+        )
+    } else {
+        (
+            r.from[0] as i64,
+            r.from[0] as i64,
+            r.from[1] as i64 + sy * frame,
+            r.from[1] as i64 + sy * next,
+        )
+    };
+    let mix = |a: u8, b: u8| -> u8 { (sub * a as f32 + (1.0 - sub) * b as f32).clamp(0.0, 255.0) as u8 };
+    for y in 0..sy {
+        let yf = ayf + y;
+        let ys = ays + y;
+        let y2 = r.start[1] as i64 + y;
+        if yf < 0 || yf >= height as i64 || ys < 0 || ys >= height as i64 || y2 < 0 || y2 >= height as i64 {
+            continue;
+        }
+        for x in 0..sx {
+            let xf = axf + x;
+            let xs = axs + x;
+            let x2 = r.start[0] as i64 + x;
+            if xf < 0 || xf >= width as i64 || xs < 0 || xs >= width as i64 || x2 < 0 || x2 >= width as i64 {
+                continue;
+            }
+            let fi = ((yf as u32 * width + xf as u32) * 4) as usize;
+            let si = ((ys as u32 * width + xs as u32) * 4) as usize;
+            let di = ((y2 as u32 * width + x2 as u32) * 4) as usize;
+            dst[di] = mix(src[fi], src[si]);
+            dst[di + 1] = mix(src[fi + 1], src[si + 1]);
+            dst[di + 2] = mix(src[fi + 2], src[si + 2]);
+            dst[di + 3] = src[fi + 3];
+        }
+    }
 }

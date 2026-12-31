@@ -10,7 +10,9 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use glam::{Mat4, Vec3};
 
-use crate::anim::{ChannelValues, InterpKind, sample_channel};
+use crate::anim::{
+    ChannelValues, CpmAnimKind, CpmAnimMeta, InterpKind, anim_meta, animated_regions, dynamic_step, sample_channel,
+};
 use crate::io;
 use crate::model::{
     Cube, Face, Format, Group, Node, Project, Texture, new_store_id, new_uuid, parts,
@@ -64,13 +66,15 @@ pub struct AnimPlayer {
     pub time_ms: f32,
     pub playing: bool,
     pub speed: f32,
+    /// 0..1 state parameter for CPM value layers and dynamic vanilla poses.
+    pub param: f32,
     /// Requests the animation list to scroll the selected row into view once.
     pub scroll_selected: bool,
 }
 
 impl Default for AnimPlayer {
     fn default() -> Self {
-        Self { selected: None, time_ms: 0.0, playing: false, speed: 1.0, scroll_selected: false }
+        Self { selected: None, time_ms: 0.0, playing: false, speed: 1.0, param: 0.0, scroll_selected: false }
     }
 }
 
@@ -163,6 +167,14 @@ pub struct UiState {
     pub gizmo_world: bool,
     pub show_close_confirm: bool,
     pub outliner_sort: bool,
+    /// Text buffer for the CPM animation `group` field being edited.
+    pub anim_group_buf: String,
+    pub anim_group_idx: Option<usize>,
+    /// Text buffer for the CPM animation raw `name` field being edited.
+    pub anim_name_buf: String,
+    pub anim_name_idx: Option<usize>,
+    /// Animate-mode right panel: false = Keyframe tab, true = Animation tab.
+    pub anim_show_settings: bool,
 }
 
 impl Default for UiState {
@@ -219,6 +231,11 @@ impl Default for UiState {
             gizmo_world: false,
             show_close_confirm: false,
             outliner_sort: false,
+            anim_group_buf: String::new(),
+            anim_group_idx: None,
+            anim_name_buf: String::new(),
+            anim_name_idx: None,
+            anim_show_settings: false,
         }
     }
 }
@@ -309,6 +326,9 @@ pub struct RustbenchApp {
     pub anim_overrides: AnimOverrides,
     pub anim_rev: u64,
     pub anim_built_rev: u64,
+    /// Wall-clock milliseconds used to composite CPM animated textures.
+    pub texture_anim_ms: f64,
+    pub texture_anim_frozen: bool,
     pub ui: UiState,
     pub frame_count: u32,
     pub screenshot_path: Option<PathBuf>,
@@ -355,6 +375,8 @@ impl RustbenchApp {
             anim_overrides: AnimOverrides::new(),
             anim_rev: 0,
             anim_built_rev: 0,
+            texture_anim_ms: 0.0,
+            texture_anim_frozen: false,
             ui: UiState::default(),
             frame_count: 0,
             screenshot_path: std::env::var_os("RUSTBENCH_SCREENSHOT").map(PathBuf::from),
@@ -373,6 +395,12 @@ impl RustbenchApp {
         let mut app = Self::headless(Project::new_cpm("untitled"));
         app.render_state = render_state;
         app.renderer = renderer;
+        if let Ok(t) = std::env::var("RUSTBENCH_TEXTURE_ANIM_TIME") {
+            if let Ok(ms) = t.parse::<f64>() {
+                app.texture_anim_ms = ms;
+                app.texture_anim_frozen = true;
+            }
+        }
         crate::ui::theme::apply(&cc.egui_ctx);
         // Remove the previous executable left behind by an installed update.
         crate::update::cleanup_old_executable();
@@ -424,6 +452,9 @@ impl RustbenchApp {
                 // The project tab is long; give it room in automated captures.
                 app.ui.right_split = 0.62;
             }
+        }
+        if std::env::var("RUSTBENCH_ANIM_TAB").map(|v| v == "animation").unwrap_or(false) {
+            app.ui.anim_show_settings = true;
         }
         if let Ok(anim) = std::env::var("RUSTBENCH_ANIM") {
             let idx = anim.parse::<usize>().ok().or_else(|| {
@@ -2240,9 +2271,57 @@ impl RustbenchApp {
         self.anim.selected = index;
         self.anim.time_ms = 0.0;
         self.anim.scroll_selected = true;
+        let meta = index.and_then(|i| self.anim_meta(i));
+        self.anim.param = meta
+            .as_ref()
+            .map(|m| if m.kind == CpmAnimKind::ValueLayer { m.layer_default.clamp(0.0, 1.0) } else { 0.0 })
+            .unwrap_or(0.0);
+        if meta.as_ref().map(|m| m.is_dynamic()).unwrap_or(false) {
+            self.anim.playing = false;
+        }
         self.ui.selected_keyframe = None;
+        self.ui.anim_group_idx = None;
+        self.ui.anim_name_idx = None;
         self.anim_rev += 1;
         self.scene_rev += 1;
+    }
+
+    /// Parsed CPM metadata of an animation in the project's `animations/` list.
+    pub fn anim_meta(&self, idx: usize) -> Option<CpmAnimMeta> {
+        self.project.cpm.animations.get(idx).map(|(file, value)| anim_meta(file, value))
+    }
+
+    /// True when the animation is a value layer or a state-driven vanilla pose.
+    pub fn anim_is_dynamic(&self, idx: usize) -> bool {
+        self.anim_meta(idx).map(|m| m.is_dynamic()).unwrap_or(false)
+    }
+
+    /// Frame under the playhead (or the remapped parameter frame for dynamic
+    /// CPM animations such as value layers and bow/punch poses).
+    pub fn anim_current_frame(&self, idx: usize) -> usize {
+        let n = self.anim_frame_count(idx);
+        if n == 0 {
+            return 0;
+        }
+        if self.anim_is_dynamic(idx) {
+            let step = dynamic_step(self.anim.param, n);
+            return (step.floor() as usize).min(n - 1);
+        }
+        self.anim_frame_at_time(idx, self.anim.time_ms)
+    }
+
+    /// Moves the playhead and keeps the 0..1 parameter of dynamic animations
+    /// in sync with it.
+    pub fn anim_set_time(&mut self, idx: usize, time_ms: f32, stop: bool) {
+        self.anim.time_ms = time_ms;
+        if stop {
+            self.anim.playing = false;
+        }
+        if self.anim_is_dynamic(idx) {
+            let dur = self.anim_duration(idx).max(1.0);
+            self.anim.param = (time_ms / dur).clamp(0.0, 1.0);
+        }
+        self.anim_rev += 1;
     }
 
     pub fn anim_duration(&self, idx: usize) -> f32 {
@@ -2297,6 +2376,8 @@ impl RustbenchApp {
         });
         self.project.cpm.animations.push((file, value));
         let last = self.project.cpm.animations.len() - 1;
+        self.ui.anim_name_idx = None;
+        self.ui.anim_group_idx = None;
         self.select_animation(Some(last));
         self.mark_dirty();
         self.toast("Added CPM animation");
@@ -2308,6 +2389,8 @@ impl RustbenchApp {
         }
         self.push_undo();
         self.project.cpm.animations.remove(idx);
+        self.ui.anim_name_idx = None;
+        self.ui.anim_group_idx = None;
         self.select_animation(None);
         self.mark_dirty();
         self.toast("Deleted animation");
@@ -2326,23 +2409,27 @@ impl RustbenchApp {
     }
 
     /// Updates a top-level property of a CPM animation JSON (`interpolator`,
-    /// `loop`, `additive`, `name`, `duration`), pushing an undo snapshot.
+    /// `loop`, `additive`, `name`, `duration`, CPM flags...), pushing an undo
+    /// snapshot. Passing `Value::Null` removes the key (CPM's default).
     pub fn set_anim_property(&mut self, idx: usize, key: &str, value: serde_json::Value) {
-        let same = self
-            .project
-            .cpm
-            .animations
-            .get(idx)
-            .and_then(|(_, v)| v.get(key))
-            .map(|cur| *cur == value)
-            .unwrap_or(false);
+        let current = self.project.cpm.animations.get(idx).and_then(|(_, v)| v.get(key));
+        let same = match (&value, current) {
+            (serde_json::Value::Null, None) => true,
+            (serde_json::Value::Null, Some(cur)) => cur.is_null(),
+            (_, Some(cur)) => *cur == value,
+            (_, None) => false,
+        };
         if same {
             return;
         }
         self.push_undo();
         if let Some((_, v)) = self.project.cpm.animations.get_mut(idx) {
             if let Some(o) = v.as_object_mut() {
-                o.insert(key.to_string(), value);
+                if value.is_null() {
+                    o.remove(key);
+                } else {
+                    o.insert(key.to_string(), value);
+                }
             }
         }
         self.anim_rev += 1;
@@ -2369,13 +2456,26 @@ impl RustbenchApp {
             self.toast("Select a bone or cube to keyframe");
             return false;
         };
-        let frame = self.anim_frame_at_time(ai, self.anim.time_ms);
+        let frame = self.anim_current_frame(ai);
         let n = self.anim_frame_count(ai);
         if frame >= n {
             self.toast("Animation has no frames");
             return false;
         }
-        let (rest_pos, rest_rot) = rest_pose_for_store(&self.project, sid).unwrap_or(([0.0; 3], [0.0; 3]));
+        let additive = self
+            .project
+            .cpm
+            .animations
+            .get(ai)
+            .and_then(|(_, v)| v.get("additive"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let (rest_pos, rest_rot) = if additive {
+            ([0.0; 3], [0.0; 3])
+        } else {
+            rest_pose_for_store(&self.project, sid).unwrap_or(([0.0; 3], [0.0; 3]))
+        };
+        let rest_color = rest_color_hex_for_store(&self.project, sid).unwrap_or_else(|| "ffffff".to_string());
         let Some(frames) = self
             .project
             .cpm
@@ -2402,6 +2502,7 @@ impl RustbenchApp {
                 o.insert("rotation".into(), vec3_json(rest_rot));
                 o.insert("scale".into(), vec3_json([1.0, 1.0, 1.0]));
                 o.insert("show".into(), serde_json::json!(true));
+                o.insert("color".into(), serde_json::json!(rest_color));
             }
         } else {
             comps.push(serde_json::json!({
@@ -2410,7 +2511,7 @@ impl RustbenchApp {
                 "rotation": { "x": rest_rot[0], "y": rest_rot[1], "z": rest_rot[2] },
                 "scale": { "x": 1.0, "y": 1.0, "z": 1.0 },
                 "show": true,
-                "color": "0",
+                "color": rest_color,
             }));
         }
         self.ui.selected_keyframe = Some((sid, frame));
@@ -2532,17 +2633,17 @@ impl RustbenchApp {
 
     /// Recomputes animation overrides for the current time; bumps scene rev on change.
     pub fn update_anim_overrides(&mut self, dt: f32) {
+        if !self.texture_anim_frozen {
+            self.texture_anim_ms = (self.texture_anim_ms + dt.max(0.0) as f64 * 1000.0) % 3_600_000.0;
+        }
         if let Some(idx) = self.anim.selected {
-            if self.anim.playing {
-                let dur = self
-                    .project
-                    .cpm
-                    .animations
-                    .get(idx)
-                    .and_then(|(_, v)| v.get("duration"))
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(1000.0)
-                    .max(1.0) as f32;
+            let dynamic = self.anim_is_dynamic(idx);
+            if dynamic {
+                // Value layers and state-driven poses ignore clock playback.
+                self.anim.playing = false;
+            }
+            if self.anim.playing && !dynamic {
+                let dur = self.anim_duration(idx);
                 let looping = self
                     .project
                     .cpm
@@ -2570,7 +2671,13 @@ impl RustbenchApp {
                     .cpm
                     .animations
                     .get(idx)
-                    .map(|(_, v)| sample_cpm_animation(&self.project, v, self.anim.time_ms))
+                    .map(|(file, v)| {
+                        if anim_meta(file, v).is_dynamic() {
+                            sample_cpm_animation_with_param(&self.project, v, self.anim.param)
+                        } else {
+                            sample_cpm_animation(&self.project, v, self.anim.time_ms)
+                        }
+                    })
                     .unwrap_or_default(),
                 None => AnimOverrides::new(),
             };
@@ -2622,8 +2729,10 @@ impl RustbenchApp {
             renderer.upload_mesh(&rs.device, &mesh, self.scene_rev);
             self.mesh_built_rev = self.scene_rev;
         }
-        if renderer.uploaded_texture_rev != self.texture_rev {
-            renderer.upload_textures(&rs.device, &rs.queue, &self.project, self.texture_rev);
+        let regions = animated_regions(self.project.cpm.textures_section.as_ref());
+        let has_animated = !regions.is_empty();
+        if has_animated || renderer.uploaded_texture_rev != self.texture_rev {
+            renderer.upload_textures(&rs.device, &rs.queue, &self.project, self.texture_rev, &regions, self.texture_anim_ms);
         }
         let tex_id = {
             let mut egui_renderer = rs.renderer.write();
@@ -3223,6 +3332,13 @@ fn rest_color_for_store(project: &Project, store_id: i64) -> Option<[f32; 3]> {
     Some([((rgb >> 16) & 0xFF) as f32, ((rgb >> 8) & 0xFF) as f32, (rgb & 0xFF) as f32])
 }
 
+/// CPM hex colour string for a new keyframe of `store_id`: the cube's recolor
+/// value, or white (identity) for textured cubes and groups.
+fn rest_color_hex_for_store(project: &Project, store_id: i64) -> Option<String> {
+    let c = project.cubes.iter().find(|c| c.store_id == store_id)?;
+    Some(format!("{:06x}", c.recolor.unwrap_or(0xFFFFFF) & 0xFFFFFF))
+}
+
 fn rest_visible_for_store(project: &Project, store_id: i64) -> bool {
     if let Some(g) = project.groups.iter().find(|g| g.store_id == store_id) {
         return g.visibility;
@@ -3302,16 +3418,35 @@ fn rest_pose_for_store(project: &Project, store_id: i64) -> Option<([f32; 3], [f
 /// (absolute animations) or channel defaults (additive animations).
 pub fn sample_cpm_animation(project: &Project, anim: &serde_json::Value, time_ms: f32) -> AnimOverrides {
     let duration = anim.get("duration").and_then(|v| v.as_f64()).unwrap_or(1000.0).max(1.0) as f32;
-    let additive = anim.get("additive").and_then(|v| v.as_bool()).unwrap_or(false);
     let looping = anim.get("loop").and_then(|v| v.as_bool()).unwrap_or(false);
+    let n = anim.get("frames").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    if n == 0 {
+        return HashMap::new();
+    }
+    let t = if looping { time_ms.rem_euclid(duration) } else { time_ms.clamp(0.0, duration) };
+    let step = (t / duration * n as f32) as f64;
+    sample_cpm_animation_step(project, anim, step)
+}
+
+/// Samples a value-layer or state-driven CPM animation with its 0..1
+/// parameter (`EditorAnim.animate` remaps it through `dynamic_step` first).
+pub fn sample_cpm_animation_with_param(project: &Project, anim: &serde_json::Value, param: f32) -> AnimOverrides {
+    let n = anim.get("frames").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+    if n == 0 {
+        return HashMap::new();
+    }
+    let step = dynamic_step(param, n);
+    sample_cpm_animation_step(project, anim, step)
+}
+
+fn sample_cpm_animation_step(project: &Project, anim: &serde_json::Value, step: f64) -> AnimOverrides {
+    let additive = anim.get("additive").and_then(|v| v.as_bool()).unwrap_or(false);
     let Some(frames) = anim.get("frames").and_then(|v| v.as_array()) else { return HashMap::new() };
     if frames.is_empty() {
         return HashMap::new();
     }
     let n = frames.len();
     let kind = InterpKind::from_json(anim.get("interpolator").and_then(|v| v.as_str()));
-    let t = if looping { time_ms.rem_euclid(duration) } else { time_ms.clamp(0.0, duration) };
-    let step = (t / duration * n as f32) as f64;
     // CPM reads visibility at `(int) step`; clamp the exact end of a one-shot.
     let vis_idx = (step.floor() as usize).min(n - 1);
 

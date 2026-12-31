@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -35,6 +37,76 @@ fn cmd_info(path: &PathBuf) -> anyhow::Result<()> {
     }
     println!("root parts: {}", p.root.len());
     println!("cpm animations: {}", p.cpm.animations.len());
+    if !p.cpm.animations.is_empty() {
+        let mut counts: std::collections::BTreeMap<&'static str, usize> = std::collections::BTreeMap::new();
+        for (file, v) in &p.cpm.animations {
+            let meta = rustbench::anim::anim_meta(file, v);
+            *counts.entry(meta.kind.label()).or_insert(0) += 1;
+            let dur = v.get("duration").and_then(|d| d.as_i64()).unwrap_or(0);
+            let frames = v.get("frames").and_then(|f| f.as_array()).map(|a| a.len()).unwrap_or(0);
+            let mut flags: Vec<&str> = Vec::new();
+            if meta.additive {
+                flags.push("additive");
+            }
+            if meta.looping {
+                flags.push("loop");
+            }
+            if meta.hidden {
+                flags.push("hidden");
+            }
+            if meta.command {
+                flags.push("command");
+            }
+            if meta.must_finish {
+                flags.push("mustFinish");
+            }
+            if meta.is_property {
+                flags.push("property");
+            }
+            if meta.kind == rustbench::anim::CpmAnimKind::ValueLayer {
+                flags.push("value");
+            }
+            if meta.is_dynamic() {
+                flags.push("state-driven");
+            }
+            let flag_text = if flags.is_empty() { String::new() } else { format!(" [{}]", flags.join(", ")) };
+            println!(
+                "  {} '{}' {} ms, {} frames{}{}",
+                meta.badge(),
+                meta.display_name,
+                dur,
+                frames,
+                if meta.kind == rustbench::anim::CpmAnimKind::ValueLayer {
+                    format!(", maxValue {}", meta.max_value)
+                } else {
+                    String::new()
+                },
+                flag_text
+            );
+        }
+        let summary: Vec<String> = counts.iter().map(|(k, n)| format!("{k} {n}")).collect();
+        println!("cpm animation types: {}", summary.join(", "));
+    }
+    let regions = rustbench::anim::animated_regions(p.cpm.textures_section.as_ref());
+    let total_regions: usize = regions.values().map(|v| v.len()).sum();
+    println!("cpm animated texture regions: {}", total_regions);
+    for (sheet, list) in &regions {
+        for r in list {
+            println!(
+                "  {sheet}: {} frames x {} ms from ({},{}) {}x{} to ({},{}) axis {} {}",
+                r.frame_count,
+                r.frame_time,
+                r.from[0],
+                r.from[1],
+                r.size[0],
+                r.size[1],
+                r.start[0],
+                r.start[1],
+                if r.an_x { "x" } else { "y" },
+                if r.interpolate { "interpolated" } else { "stepped" }
+            );
+        }
+    }
     println!("extra files: {}", p.cpm.extra_files.len());
     println!("load time: {:.2} ms", dt.as_secs_f64() * 1000.0);
     for w in &loaded.warnings {
@@ -191,9 +263,41 @@ fn run_gui(initial: Option<PathBuf>) -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"))
 }
 
-fn run() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
+/// True when the arguments launch the GUI (no arguments or a single file
+/// path), as opposed to a command-line subcommand such as `--check-update`.
+fn is_gui_invocation(args: &[String]) -> bool {
+    args.is_empty() || (args.len() == 1 && !args[0].starts_with('-'))
+}
+
+/// In release builds the executable uses the Windows GUI subsystem so no
+/// console window appears when it is launched from Explorer. When a CLI
+/// subcommand is run in an interactive terminal the inherited stdout/stderr
+/// handles are null, so attach to the parent console (or create one) to show
+/// the output. Redirected/piped output already has valid handles and is left
+/// untouched.
+#[cfg(windows)]
+fn ensure_cli_console() -> bool {
+    use std::os::windows::io::AsRawHandle;
+
+    fn valid(handle: std::os::windows::io::RawHandle) -> bool {
+        !handle.is_null() && handle as isize != -1
+    }
+
+    let out = std::io::stdout().as_raw_handle();
+    let err = std::io::stderr().as_raw_handle();
+    if valid(out) || valid(err) {
+        return false;
+    }
+    consolex::init(consolex::Mode::Auto).unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn ensure_cli_console() -> bool {
+    false
+}
+
+fn run(args: &[String]) -> anyhow::Result<()> {
+    match args {
         [] => run_gui(None),
         [flag] if flag == "--help" || flag == "-h" => {
             println!("{}", usage());
@@ -221,11 +325,18 @@ fn run() -> anyhow::Result<()> {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let created_console = if is_gui_invocation(&args) { false } else { ensure_cli_console() };
+    let code = match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e:#}");
             ExitCode::FAILURE
         }
+    };
+    if created_console {
+        #[cfg(windows)]
+        let _ = consolex::wait_key();
     }
+    code
 }

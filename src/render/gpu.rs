@@ -8,8 +8,18 @@ use eframe::egui_wgpu::wgpu;
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
+use crate::anim::{AnimatedRegion, apply_animated_regions};
 use crate::model::Project;
 use crate::render::scene::{Batch, LineVertex, MeshBuffers, SceneMesh, Vertex};
+
+fn content_hash(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
 
 pub const OFFSCREEN_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -203,7 +213,7 @@ pub struct SceneRenderer {
     sampler: wgpu::Sampler,
     white_bg: wgpu::BindGroup,
     texture_bind_groups: HashMap<String, wgpu::BindGroup>,
-    uploaded_textures: Vec<(String, u64)>,
+    uploaded_textures: Vec<(String, u64, u64)>,
     target: Option<Target>,
     mesh: Option<GpuMesh>,
     pub last_render_us: f32,
@@ -491,18 +501,42 @@ impl SceneRenderer {
         }
     }
 
-    /// Uploads the project textures (skipping ones whose revision did not change).
-    pub fn upload_textures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, project: &Project, texture_rev: u64) {
-        let mut live: Vec<(String, u64)> = Vec::new();
+    /// Uploads the project textures, skipping ones whose revision and
+    /// composited CPM animated-texture frame are unchanged.
+    pub fn upload_textures(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        project: &Project,
+        texture_rev: u64,
+        regions: &HashMap<String, Vec<AnimatedRegion>>,
+        anim_time_ms: f64,
+    ) {
+        let mut live: Vec<(String, u64, u64)> = Vec::new();
         for t in &project.textures {
-            live.push((t.uuid.clone(), texture_rev));
-            let already = self.uploaded_textures.iter().any(|(id, rev)| id == &t.uuid && *rev == texture_rev);
-            if already && self.texture_bind_groups.contains_key(&t.uuid) {
-                continue;
-            }
             let (w, h) = (t.width.max(1), t.height.max(1));
             let expected = (w * h * 4) as usize;
             if t.rgba.len() != expected {
+                continue;
+            }
+            let regs = regions
+                .get(&t.name)
+                .or_else(|| regions.get(&t.uuid))
+                .map(|v| v.as_slice())
+                .unwrap_or(&[]);
+            let composited = if regs.is_empty() {
+                None
+            } else {
+                Some(apply_animated_regions(&t.rgba, w, h, regs, anim_time_ms))
+            };
+            let pixels: &[u8] = composited.as_deref().unwrap_or(&t.rgba);
+            let key = if composited.is_some() { content_hash(pixels) } else { 0 };
+            live.push((t.uuid.clone(), texture_rev, key));
+            let already = self
+                .uploaded_textures
+                .iter()
+                .any(|(id, rev, k)| id == &t.uuid && *rev == texture_rev && *k == key);
+            if already && self.texture_bind_groups.contains_key(&t.uuid) {
                 continue;
             }
             let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -522,7 +556,7 @@ impl SceneRenderer {
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                &t.rgba,
+                pixels,
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
@@ -537,7 +571,7 @@ impl SceneRenderer {
             });
             self.texture_bind_groups.insert(t.uuid.clone(), bg);
         }
-        self.texture_bind_groups.retain(|k, _| live.iter().any(|(id, _)| id == k));
+        self.texture_bind_groups.retain(|k, _| live.iter().any(|(id, _, _)| id == k));
         self.uploaded_textures = live;
         self.uploaded_texture_rev = texture_rev;
     }

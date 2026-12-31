@@ -2,16 +2,19 @@
 
 ## Summary
 Native Rust rebuild of Blockbench 5.2.4 focused on the CPM (Customizable Player Models) workflow
-and on performance, with a Blockbench-style interface. Single ~19.0 MB release executable with an
-egui + wgpu editor, full `.cpmproject` / `.bbmodel` codecs, CPM animation **preview and editing**
-(animation list, keyframe list, timeline dock, bone/keyframe inspector, all seven CPM
-interpolators), CPM extrude slab rendering, six mesh/image exporters (OBJ + MTL + PNG, binary STL,
-glTF 2.0 embedded, Java Block/Item JSON, Bedrock geometry JSON, PNG), texture atlas packing,
-texture/UV editor with painting tools, **direct 3D painting on the model**, **texture resizing**
-(Scale and Canvas modes), **interactive move/resize/rotate gizmo** in the viewport, **built-in
-update checker** (GitHub Releases check, release notes dialog, verified download and in-place
-executable swap with restart), outliner with multi-selection and context menus, Edit/Paint/Animate
-modes, Blockbench dark palette and embedded Assistant / Font Awesome / Material Icons fonts.
+and on performance, with a Blockbench-style interface. Single ~19.1 MB release executable with an
+egui + wgpu editor, full `.cpmproject` / `.bbmodel` codecs, CPM-native animation support
+(classification identical to CPM's loader, state-driven preview for value layers and poses, full
+CPM settings editor, animated texture regions composited live in the viewport, keyframe list,
+timeline dock, bone/keyframe inspector, all seven CPM interpolators), CPM extrude slab rendering,
+six mesh/image exporters (OBJ + MTL + PNG, binary STL, glTF 2.0 embedded, Java Block/Item JSON,
+Bedrock geometry JSON, PNG), texture atlas packing, texture/UV editor with painting tools,
+**direct 3D painting on the model**, **texture resizing** (Scale and Canvas modes), **interactive
+move/resize/rotate gizmo** in the viewport, **built-in update checker** (GitHub Releases check,
+release notes dialog, verified download and in-place executable swap with restart), **no console
+window** on GUI launch (CLI output still attaches to the calling terminal), outliner with
+multi-selection and context menus, Edit/Paint/Animate modes, Blockbench dark palette and embedded
+Assistant / Font Awesome / Material Icons fonts.
 
 Two real models ship as fixtures and cover the README, screenshots, tests and benchmarks:
 - **`red - BASE`** (`tests/fixtures/red_base.cpmproject`) — 133 cubes, 139 groups, 256x256 UV
@@ -29,6 +32,7 @@ Two real models ship as fixtures and cover the README, screenshots, tests and be
 | CPM export | `src/io/cpm.rs` | `BlockbenchExport`, `ProjectGenerator` | done |
 | bbmodel v5 codec | `src/io/bbmodel.rs` | Blockbench bbmodel format + CPM `cpm_data` | done |
 | CPM interpolators | `src/anim.rs` | CPM `animation/interpolator/*`, `util/RotationInterpolator` | done |
+| CPM animation classification + metadata + dynamic state stepping + animated texture regions | `src/anim.rs` | CPM `AnimationsLoaderV1`, `VanillaPose`, `AnimFrame`, `EditorAnim`, `AnimatedTexture` | done, 9 tests (`tests/cpm_anim.rs`) |
 | Mesh/image exporters | `src/io/export.rs` | Blockbench `obj.js`, `stl.js`, `gltf.js`, `bedrock.js`, `java_block.ts` | done |
 | Texture atlas | `src/io/atlas.rs` | Blockbench texture atlas semantics | done (shelf packing) |
 | Scene/transforms/picking/camera + extrude slab | `src/render/scene.rs` | Three.js conventions, CPM `BoxRender.ExtrudedMesh` | done |
@@ -42,10 +46,11 @@ Two real models ship as fixtures and cover the README, screenshots, tests and be
 | Properties tabs (Transform/Project/Textures/Animations/Paint) | `src/ui/properties.rs` | Blockbench properties panel | done |
 | Viewport (camera, interactive gizmo, 3D paint, orbit axes, overlays) | `src/ui/viewport.rs` | Blockbench viewport controls / paint mode | done |
 | UV / Paint / Textures panels | `src/ui/texture_editor.rs` | Blockbench UV + Paint panels | done |
-| Animation panels + timeline | `src/ui/animations.rs` | Blockbench Animate mode / CPM animation frames + interpolator selector | done |
+| Animation panels + timeline (kind/flag badges, state parameter slider, CPM settings editor, animated textures list, KEYFRAME/ANIMATION tabs) | `src/ui/animations.rs` | Blockbench Animate mode / CPM `AnimationsLoaderV1`, `EditorAnim`, `AnimatedTexture` | done |
 | Dialogs (About, New, Settings, Resize Texture, Update, Find & Replace, close, warnings, error) | `src/ui/dialogs.rs` | Blockbench `resizeDialog`; GitHub Releases REST API | done |
 | Update checker / installer | `src/update.rs` | GitHub `GET /repos/Igor590/rustbench/releases/latest`, semver 2.0 precedence | done, 8 unit tests + mock end-to-end run |
 | CLI (`--info`, `--export`, `--export-cpm`, `--export-bbmodel`, `--bench`, `--check-update`, `--new-*`) + GUI entry | `src/main.rs` | — | done |
+| Windows GUI subsystem + console attach for CLI | `src/main.rs` | `consolex = { version = "0.1.0", default-features = false }` | done, PE subsystem 2 |
 
 ## Fixtures
 - `tests/fixtures/red_base.cpmproject` — copy of the user's `red - BASE.cpmproject`: 133 cubes,
@@ -65,8 +70,10 @@ Two real models ship as fixtures and cover the README, screenshots, tests and be
 | Gate | Result |
 |---|---|
 | `cargo build --release` | PASS (0 warnings) |
-| `cargo test --release` | PASS — 59/59 (8 update + 6 codec/round-trip + 13 renderer/scene + 19 editor actions + 13 parity) |
-| Update checker against live GitHub API (`rustbench --check-update`, before the v0.4.0 publish) | PASS — `current: v0.4.0`, `latest: v0.3.0`, exe asset 18,754,048 bytes with matching SHA-256, `up to date` |
+| `cargo test --release` | PASS — 68/68 (8 update + 9 CPM animation + 6 codec/round-trip + 13 renderer/scene + 19 editor actions + 13 parity) |
+| Update checker against live GitHub API (`rustbench --check-update`, v0.5.0 build before publish) | PASS — `current: v0.5.0`, `latest: v0.4.0`, exe asset 18,968,576 bytes with matching SHA-256, reports the update state correctly |
+| Windows console behaviour (release exe) | PASS — PE subsystem 2 (GUI, no console window); `--help`/`--info`/`--bench` attach to the parent console and print; `cmd /c "... --info ... > file 2>&1"` redirects into the file and exits 0 |
+| Animated texture preview in the GUI | PASS — same fixture captured at t=100 ms and t=600 ms; only the animated region's pixels change (8x8 probe: 9 diff pixels inside its viewport bounds), 64x64 demo region switches cyan -> magenta |
 | Update end-to-end with local mock release (auto-check, dialog, curl download, size/SHA-256 verify, swap, installed dialog) | PASS — copied exe replaced by the mock payload, `.old` backup kept, installed dialog rendered |
 | Round-trip idempotence on both real fixtures (`red - BASE`, `ezy_Model`) | PASS |
 | `red - BASE` structure/flags test (`red_base_fixture_preserves_all_cubes`) | PASS |
@@ -74,9 +81,10 @@ Two real models ship as fixtures and cover the README, screenshots, tests and be
 | CPM -> bbmodel -> CPM fidelity on both fixtures | PASS |
 | Zip layout/schema vs CPM expectations | PASS (on `ezy_Model`) |
 | Editor action tests (`tests/editing.rs`, headless `RustbenchApp::headless`) | PASS 19/19 |
+| CPM animation tests (`tests/cpm_anim.rs`) | PASS 9/9 |
 | Parity tests (`tests/parity.rs`: interpolators, extrude, exporters, atlas) | PASS 13/13 |
 | No `unwrap()`, `expect()`, `todo!()`, `unimplemented!()`, `panic!()`, `unsafe` in `src/` | PASS |
-| Screenshot regression (5 states at 1440x900, `ezy_Model`) | PASS — `docs/screenshots/ezy/{editor,paint,animate,project,textures}.png` |
+| Screenshot regression (1440x900, `ezy_Model` and the animated-texture variant) | PASS — `docs/screenshots/ezy/{editor,paint,animate,project,textures,cpm_animations}.png`, `docs/screenshots/cpm_animated_texture.png` |
 | `verify_gate.py` / `leaf_order.py` | NOT RUN — Python/Node unavailable in this environment |
 
 Round 3 fixes (feedback from the user's friend: "cannot paint the model", "cannot increase the
@@ -130,6 +138,53 @@ Round 4 feature (built-in update checker, v0.4.0):
   release server (auto-check → available dialog with `ezy_Model` loaded; auto-download → verified
   install over a copied exe → installed dialog; target replaced and `rustbench.exe.old` kept)
   and live GitHub API check via `--check-update`.
+
+Round 5 feature (CPM-native animations, animated textures, console fix, v0.5.0):
+- **Console window fix** — `src/main.rs` switches release builds to the Windows GUI subsystem
+  (`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`), so opening a project from
+  Explorer no longer leaves a `cmd` window behind the editor. On Windows the `consolex` crate
+  (version 0.1.0, `default-features = false`, added with `cargo add`) attaches to the parent
+  console when the process is a CLI invocation (`is_gui_invocation` checks whether both the raw
+  stdout and stderr handles are null; redirected/piped output skips the attach and is written
+  untouched). When a new console had to be allocated the process waits for a key so its output
+  stays readable.
+- **CPM animation classification** (`src/anim.rs`) — `CpmAnimMeta { kind, pose, raw_name, looping,
+  additive, hidden, command, layer_controlled, must_finish, is_property, interpolate_value,
+  interpolate, priority, order, max_value, layer_default, group }`, `anim_meta`, `clean_file_stem`
+  and `dynamic_step`. Classification mirrors `AnimationsLoaderV1.loadAnimation`: `v_<pose>` file
+  stems are prefix-matched against the `VanillaPose` table in enum order (dynamic when the pose
+  has a state getter), `c_` is a custom pose, `g_` takes its type from the name prefix
+  (`$layer$`, `$value$`, `$pre$`, `$post$`, else gesture), `s_`/`f_` are setup/finish. Defaults
+  match the loader: priority/order/layerDefault 0, maxValue 100 (`0` behaves as 255),
+  layerControlled and interpolateVal true, rest false.
+- **State-driven preview** (`src/app.rs`) — value layers and state-driven poses sample
+  `dynamic_step(param, frames) = (int)(param.clamp(0,1) * 1000) % 1001 / 1001 * frames` from a
+  manual 0..1 parameter (`AnimPlayer.param`); they ignore the clock and disable playback. Timed
+  animations keep play/stop/speed/scrub, now through `anim_set_time`/`anim_current_frame`.
+- **CPM settings editor** (`src/ui/animations.rs`, `RustbenchApp::set_anim_property`) — edit
+  duration, raw name (prefix-aware), the eight flag chips, priority/order, maxValue/layerDefault
+  for value layers, group (empty removes the key) and interpolator; one undo step per change,
+  written back into the animation JSON with CPM semantics. Keyframe creation now writes CPM
+  defaults for the three components: additive animations write zero pos/rot/scale, absolute
+  animations write the element's rest pose, and `color` is CPM hex (`ffffff` or cube recolor).
+- **Animated textures** (`src/anim.rs`, `src/render/gpu.rs`, `src/app.rs`) — `config.json`
+  `textures.<sheet>.anim[]` is parsed into `AnimatedRegion { from, start, size, frame_count,
+  frame_time, an_x, interpolate }`; `apply_animated_regions` composites the current frame strip
+  (stepped copy, or RGB blend between current and next frame with the current frame's alpha when
+  `interpolate` is true; `frame = floor(t / frameTime) % frameCount`). The GPU upload hashes the
+  composed RGBA with FNV so the texture is re-uploaded only when the frame changes, and
+  `RUSTBENCH_TEXTURE_ANIM_TIME` freezes the clock for screenshots.
+- **UI** — Animate-mode right panel now has **KEYFRAME** / **ANIMATION** tabs (`bone_panel` +
+  `animations::settings_panel`); the ANIMATIONS tab shows the classified list with colored kind
+  badges, duration/frame count and LOOP/ADD chips (bounded scroll list), a PREVIEW section with
+  the state slider for dynamic animations and an ANIMATED TEXTURES summary; the timeline dock
+  shows the state-driven playhead and disables play for dynamic animations; the right property
+  tab strip shrinks to fit four tabs (`compact`); `--info` prints per-animation badges, a type
+  summary and animated regions.
+- **Tests** — `tests/cpm_anim.rs` (9 tests) covers classification, the `ezy_Model` fixture (14
+  animations: 12 POSE including dynamic `bow_left`/`bow_right`, 2 LAYER), `dynamic_step`, value
+  layer sampling through the app parameter, animated-region parsing, stepped and interpolated
+  compositing, keyframe defaults and metadata editing with undo/JSON write-back.
 
 Fixed while implementing parity:
 - CPM duplicate group names could collide with literal names (`pupila`, `pupila` -> `pupila1`,
@@ -198,6 +253,14 @@ Notes from the `red - BASE` fixture:
 - `project.png` — Project tab: name, format CPM, 4096x4096 resolution, CPM settings and
   statistics (100 cubes, 106 groups, 6 root parts, 1 texture).
 - `textures.png` — Textures tab with `skin` thumbnail (512x512, 1x) and export buttons.
+- `ezy/cpm_animations.png` — Animate mode with the right panel on the **ANIMATION** tab,
+  `bow_right` selected: POSE · BOW_RIGHT badge, state parameter slider, CPM settings chips and
+  the state-driven timeline; left panel shows the classified animation list (`LAYER`,
+  `POSE · BOW_LEFT`, `POSE · GLOBAL`, ...) and keyframes.
+- `docs/screenshots/cpm_animated_texture.png` — Animations tab of a copy of `ezy_Model` whose
+  `skin` declares a 2-frame / 500 ms animated region (64x64 at (128,0), X axis): the viewport
+  shows frame 0 (cyan body) at t = 100 ms, the UV canvas shows the source sheet with both frames,
+  and the panel lists the region under ANIMATED TEXTURES.
 - `docs/screenshots/update.png` — Update dialog (v0.4.0 build, simulated v0.5.0 release served
   by a local mock endpoint, `ezy_Model` loaded): version/date, release notes, Download & Install,
   Open Release Page and Later.
@@ -207,15 +270,21 @@ The old top-level `docs/screenshots/*.png` captures were replaced by `docs/scree
 ## Benchmarks (release, Windows, `--bench <fixture> 300`)
 | Fixture | Import median (avg) | Export median (avg) |
 |---|---|---|
-| `red_base.cpmproject` | **5.69 ms** (5.89 ms) | **2.97 ms** (3.08 ms) |
-| `ezy_model.cpmproject` | **6.55 ms** (6.62 ms) | **3.42 ms** (3.65 ms) |
+| `red_base.cpmproject` | **8.77 ms** (8.96 ms) | **4.36 ms** (4.46 ms) |
+| `ezy_model.cpmproject` | **9.49 ms** (9.71 ms) | **5.20 ms** (5.32 ms) |
+
+The v0.4.0 executable measured side by side under the same machine load gives the same medians
+(e.g. `red_base` 8.20–8.71 ms import / 4.23–4.38 ms export, `ezy_Model` 9.73 ms / 5.18 ms), so the
+new classification and animated-texture parsing add no measurable import/export cost; the higher
+absolute numbers compared with the v0.4.0 notes are machine load, not a regression.
 
 `--info` on `ezy_Model.cpmproject`: 100 cubes, 106 groups, 1 texture (512x512, UV 4096x4096,
-21 366 bytes PNG), 6 root parts, 14 CPM animations, 1 extra file, 0 warnings, load 7.9 ms.
+21 366 bytes PNG), 6 root parts, 14 CPM animations (12 POSE, 2 LAYER; `bow_left`/`bow_right`
+marked state-driven), 0 animated texture regions, 1 extra file, 0 warnings, load 10.8 ms.
 
 Editor frame (release, `red - BASE`): mesh rebuild 1.24–1.40 ms, CPU render submission
-0.09–0.22 ms, steady 144 FPS / 6.75–7.22 ms frame time. Release binary **18,968,576 bytes**
-(18.1 MiB).
+0.09–0.22 ms, steady 144 FPS / 6.75–7.22 ms frame time. Release binary **19,068,416 bytes**
+(18.2 MiB).
 
 ## Known gaps (not done and why)
 - **Generic JavaScript plugin runtime** — not feasible in a native Rust rebuild without embedding
@@ -230,12 +299,19 @@ Editor frame (release, `red - BASE`): mesh rebuild 1.24–1.40 ms, CPU render su
   animation preview.
 - **Atlas packing** — shelf packing only (no MaxRects/rotation), 4096 px limit, box-UV cubes
   become per-face cubes.
-- **CPM animation preview** — `interpolateVal` per-component flag and expression components not
-  evaluated; `hidden` animations are listed.
+- **CPM animation preview** — `interpolateVal` per-component interpolation and expression
+  components are not evaluated; CPM's live game state is replaced by the manual state parameter
+  slider and layers/value layers are sampled on the whole model rather than through the in-game
+  layer stack; `hidden` animations are listed. Editing covers CPM animations; Blockbench's generic
+  animation format is preserved in `.bbmodel` round trips only.
+- **Animated textures** — `config.json` `textures.<sheet>.anim[]` regions are composited live in
+  the viewport texture only (the 2D UV canvas and exported PNG keep the source sheet); there is
+  no UI to create or edit animated regions yet, they are read from the project and listed in the
+  Animations tab and `--info`.
 - **Texture resize / 3D paint details** — resize supports Scale (nearest resample, UVs untouched)
-  and Canvas (top-left pad/crop, transparent fill) up to 4096 px, without Blockbench's animated
-  texture frame count or crop fill color/repeat options; 3D paint interpolates strokes in texture
-  space, so a drag across separate UV islands paints a line between them.
+  and Canvas (top-left pad/crop, transparent fill) up to 4096 px, without the Resize Texture
+  dialog's animated texture frame count or crop fill color/repeat options; 3D paint interpolates
+  strokes in texture space, so a drag across separate UV islands paints a line between them.
 - **Auto-update** — checks GitHub Releases over HTTPS with the system `curl.exe`, downloads the
   full `rustbench.exe` asset (no incremental/delta patches) and swaps it beside the running
   executable, so the executable's folder must be writable and a release must attach an `.exe`

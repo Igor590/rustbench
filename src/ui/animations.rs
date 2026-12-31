@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Sense, Stroke, UiBuilder, Vec2};
 
-use crate::anim::InterpKind;
+use crate::anim::{CpmAnimKind, CpmAnimMeta, InterpKind, anim_meta, animated_regions};
 use crate::app::{EditorMode, RustbenchApp};
 use crate::model::{Node, Project};
 use crate::ui::theme as t;
@@ -15,43 +15,27 @@ pub struct AnimInfo {
     pub frames: usize,
     pub looping: bool,
     pub additive: bool,
+    pub meta: CpmAnimMeta,
 }
 
 /// Human-readable fallback name for CPM animation files without a `name`
 /// field: strips the `v_` / `v_global_` prefix and the trailing UUID.
 pub fn clean_file_stem(file: &str) -> String {
-    let stem = file.rsplit('/').next().unwrap_or(file);
-    let stem = stem.strip_suffix(".json").unwrap_or(stem);
-    let stem = stem.trim_start_matches("v_global_").trim_start_matches("v_");
-    let stem = if let Some((head, _)) = stem.split_once("__") {
-        head
-    } else if let Some((head, tail)) = stem.rsplit_once('_') {
-        if tail.len() == 36 && tail.matches('-').count() == 4 {
-            head
-        } else {
-            stem
-        }
-    } else {
-        stem
-    };
-    let out = stem.trim_end_matches('_');
-    if out.is_empty() { stem.trim_end_matches('_').to_string() } else { out.to_string() }
+    crate::anim::clean_file_stem(file)
 }
 
+/// Parses a CPM animation into display info using the same classification as
+/// the CPM editor (`v_` pose, `c_` custom pose, `g_` gesture/layer/value/setup/finish).
 pub fn describe(file: &str, v: &serde_json::Value) -> AnimInfo {
-    let name = v
-        .get("name")
-        .and_then(|n| n.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| clean_file_stem(file));
+    let meta = anim_meta(file, v);
     AnimInfo {
-        name,
+        name: meta.display_name.clone(),
         file: file.to_string(),
         duration: v.get("duration").and_then(|d| d.as_f64()).unwrap_or(1000.0).max(1.0) as f32,
         frames: v.get("frames").and_then(|f| f.as_array()).map(|a| a.len()).unwrap_or(0),
-        looping: v.get("loop").and_then(|b| b.as_bool()).unwrap_or(false),
-        additive: v.get("additive").and_then(|b| b.as_bool()).unwrap_or(false),
+        looping: meta.looping,
+        additive: meta.additive,
+        meta,
     }
 }
 
@@ -100,13 +84,35 @@ pub fn keyframe_points(app: &RustbenchApp, anim_idx: usize) -> Vec<(i64, usize)>
 // Animations tab (right panel properties -> Animations)
 // ---------------------------------------------------------------------------
 
+fn kind_color(kind: CpmAnimKind) -> Color32 {
+    match kind {
+        CpmAnimKind::Pose | CpmAnimKind::CustomPose => t::ACCENT,
+        CpmAnimKind::ValueLayer | CpmAnimKind::Layer => Color32::from_rgb(196, 132, 46),
+        CpmAnimKind::Gesture => Color32::from_rgb(58, 148, 104),
+        CpmAnimKind::Setup | CpmAnimKind::Finish => Color32::from_rgb(132, 110, 190),
+        CpmAnimKind::Unknown => Color32::from_rgb(110, 114, 126),
+    }
+}
+
 pub fn tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        if ui.button("+ New animation").clicked() {
-            app.add_cpm_animation();
-        }
-    });
+    animations_view(app, ui, true);
+}
+
+/// Animation preview + CPM settings for the current selection only (used by
+/// the Animate-mode ANIMATION side tab).
+pub fn settings_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
+    animations_view(app, ui, false);
+}
+
+fn animations_view(app: &mut RustbenchApp, ui: &mut egui::Ui, show_list: bool) {
+    if show_list {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ui.button("+ New animation").clicked() {
+                app.add_cpm_animation();
+            }
+        });
+    }
     let infos: Vec<AnimInfo> = app.project.cpm.animations.iter().map(|(f, v)| describe(f, v)).collect();
     if infos.is_empty() {
         ui.add_space(8.0);
@@ -118,8 +124,17 @@ pub fn tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
         );
         return;
     }
+    if show_list {
     ui.add_space(4.0);
     let mut select: Option<Option<usize>> = None;
+    // Bound the list height so the selected animation's preview and CPM
+    // settings stay reachable on projects with many animations.
+    let max_list_h = (ui.available_height() * 0.40).clamp(110.0, 300.0);
+    egui::ScrollArea::vertical()
+        .id_salt("animations_tab_list")
+        .max_height(max_list_h)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
     for (i, info) in infos.iter().enumerate() {
         let selected = app.anim.selected == Some(i);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
@@ -139,8 +154,8 @@ pub fn tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
         p.text(
             Pos2::new(rect.left() + 10.0, rect.center().y + 9.0),
             Align2::LEFT_CENTER,
-            format!("{:.0} ms  |  {} frames", info.duration, info.frames),
-            FontId::proportional(11.0),
+            format!("{} · {:.0} ms · {} fr", info.meta.badge(), info.duration, info.frames),
+            FontId::proportional(10.5),
             t::TEXT_SUBTLE,
         );
         let mut bx = rect.right() - 8.0;
@@ -161,53 +176,242 @@ pub fn tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
         }
         ui.add_space(2.0);
     }
+        });
     if let Some(sel) = select {
         app.select_animation(sel);
+    }
     }
 
     if let Some(idx) = app.anim.selected {
         if let Some(info) = infos.get(idx) {
+            let meta = &info.meta;
+            let dynamic = meta.is_dynamic();
             ui.add_space(8.0);
             t::section(ui, "PREVIEW");
+            ui.horizontal(|ui| {
+                t::badge(ui, &meta.badge(), kind_color(meta.kind));
+                if meta.hidden {
+                    t::badge(ui, "HIDDEN", Color32::from_rgb(110, 114, 126));
+                }
+                if meta.command {
+                    t::badge(ui, "COMMAND", Color32::from_rgb(132, 110, 190));
+                }
+                if meta.is_property {
+                    t::badge(ui, "PROPERTY", Color32::from_rgb(196, 132, 46));
+                }
+            });
+            ui.add_space(2.0);
             ui.label(egui::RichText::new(&info.name).color(t::TEXT_LIGHT).size(14.0));
             ui.label(
-                egui::RichText::new(format!("{:.0} ms  |  {} frames  |  {}", info.duration, info.frames, if info.additive { "additive" } else { "absolute" }))
-                    .color(t::TEXT_SUBTLE)
-                    .size(11.5),
+                egui::RichText::new(format!(
+                    "{:.0} ms  |  {} frames  |  {}",
+                    info.duration,
+                    info.frames,
+                    if info.additive { "additive" } else { "absolute" }
+                ))
+                .color(t::TEXT_SUBTLE)
+                .size(11.5),
             );
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let play_label = if app.anim.playing { "Pause" } else { "Play" };
-                if t::primary_button(ui, play_label).clicked() {
-                    app.anim.playing = !app.anim.playing;
-                    if app.anim.playing && app.anim.time_ms >= info.duration - 0.5 {
-                        app.anim.time_ms = 0.0;
-                        app.anim_rev += 1;
-                    }
-                }
-                if ui.button("Stop").clicked() {
+            if dynamic {
+                // CPM drives value layers and state-driven vanilla poses from a
+                // 0..1 state parameter through `dynamic_step` (not the clock).
+                let mut param = app.anim.param.clamp(0.0, 1.0);
+                let slider = egui::Slider::new(&mut param, 0.0..=1.0).show_value(false).text(meta.dynamic_label());
+                if ui.add(slider).changed() {
+                    app.anim.param = param;
                     app.anim.playing = false;
-                    app.anim.time_ms = 0.0;
                     app.anim_rev += 1;
                 }
-                ui.label(egui::RichText::new("Speed").color(t::TEXT_SUBTLE).size(12.0));
-                if t::num_field(ui, &mut app.anim.speed, 52.0, 0.02, 0.05..=4.0, 2, None).changed() {
-                    // speed affects playback only
+                let frame = app.anim_current_frame(idx);
+                let txt = if meta.kind == CpmAnimKind::ValueLayer {
+                    let max = meta.value_max();
+                    format!(
+                        "frame {} / {}  |  value {:.0} / {}  |  param {:.3}",
+                        frame + 1,
+                        info.frames.max(1),
+                        param * max as f32,
+                        max,
+                        param
+                    )
+                } else {
+                    format!("frame {} / {}  |  param {:.3}", frame + 1, info.frames.max(1), param)
+                };
+                ui.label(egui::RichText::new(txt).color(t::TEXT_SUBTLE).size(11.0).monospace());
+                ui.label(
+                    egui::RichText::new(if meta.kind == CpmAnimKind::ValueLayer {
+                        "CPM value layer: driven by a runtime byte value / 256 (or the layer slider) remapped through (int)(v*1000) % 1001 / 1001 * frames."
+                    } else {
+                        "CPM state-driven vanilla pose: driven by the pose AnimationState value 0..1, remapped through (int)(v*1000) % 1001 / 1001 * frames."
+                    })
+                    .color(t::TEXT_SUBTLE)
+                    .size(10.5),
+                );
+            } else {
+                ui.horizontal(|ui| {
+                    let play_label = if app.anim.playing { "Pause" } else { "Play" };
+                    if t::primary_button(ui, play_label).clicked() {
+                        app.anim.playing = !app.anim.playing;
+                        if app.anim.playing && app.anim.time_ms >= info.duration - 0.5 {
+                            app.anim_set_time(idx, 0.0, false);
+                        }
+                    }
+                    if ui.button("Stop").clicked() {
+                        app.anim_set_time(idx, 0.0, true);
+                    }
+                    ui.label(egui::RichText::new("Speed").color(t::TEXT_SUBTLE).size(12.0));
+                    t::num_field(ui, &mut app.anim.speed, 52.0, 0.02, 0.05..=4.0, 2, None);
+                });
+                ui.add_space(2.0);
+                let mut time = app.anim.time_ms.clamp(0.0, info.duration);
+                if ui.add(egui::Slider::new(&mut time, 0.0..=info.duration).show_value(false)).changed() {
+                    app.anim_set_time(idx, time, true);
                 }
-            });
-            // CPM animation settings, written back into the animation JSON.
-            let mut looping = info.looping;
-            let mut additive = info.additive;
+                ui.label(
+                    egui::RichText::new(format!("{:.0} / {:.0} ms", app.anim.time_ms, info.duration))
+                        .color(t::TEXT_SUBTLE)
+                        .size(11.0)
+                        .monospace(),
+                );
+            }
+
+            // CPM editor animation settings, written back into the animation JSON.
+            t::section(ui, "CPM SETTINGS");
             let mut changed: Vec<(&str, serde_json::Value)> = Vec::new();
+
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                if ui.checkbox(&mut looping, "Loop").changed() {
-                    changed.push(("loop", serde_json::Value::Bool(looping)));
+                ui.label(egui::RichText::new("Duration").color(t::TEXT).size(12.0));
+                let mut dur = info.duration;
+                if t::num_field(ui, &mut dur, 70.0, 1.0, 1.0..=600_000.0, 0, None).changed() {
+                    changed.push(("duration", serde_json::json!(dur.round() as i64)));
                 }
-                if ui.checkbox(&mut additive, "Additive").changed() {
-                    changed.push(("additive", serde_json::Value::Bool(additive)));
+                ui.label(egui::RichText::new("ms").color(t::TEXT_SUBTLE).size(11.0));
+            });
+
+            // Raw `name` field (the `$layer$`/`$value$`/`$pre$`/`$post$` prefixes
+            // are what make a `g_` animation a layer/value layer/staged animation).
+            if app.ui.anim_name_idx != Some(idx) {
+                app.ui.anim_name_idx = Some(idx);
+                app.ui.anim_name_buf = meta.raw_name.clone();
+            }
+            ui.add_space(3.0);
+            ui.label(egui::RichText::new("Name").color(t::TEXT).size(12.0));
+            let name_resp = ui.add(
+                egui::TextEdit::singleline(&mut app.ui.anim_name_buf)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("(empty)"),
+            );
+            if name_resp.lost_focus() && app.ui.anim_name_buf != meta.raw_name {
+                changed.push(("name", serde_json::Value::String(app.ui.anim_name_buf.clone())));
+            }
+            if meta.kind != CpmAnimKind::Pose && meta.kind != CpmAnimKind::CustomPose && meta.kind != CpmAnimKind::Gesture {
+                ui.label(
+                    egui::RichText::new("CPM type prefixes: $layer$ layer, $value$ value layer, $pre$ setup, $post$ finish.")
+                        .color(t::TEXT_SUBTLE)
+                        .size(10.5),
+                );
+            }
+
+            ui.add_space(4.0);
+            let mut flag_changes: Vec<(&str, bool)> = Vec::new();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                let mut v = meta.looping;
+                if toggle_chip(ui, "Loop", &mut v) {
+                    flag_changes.push(("loop", v));
+                }
+                let mut v = meta.additive;
+                if toggle_chip(ui, "Additive", &mut v) {
+                    flag_changes.push(("additive", v));
+                }
+                let mut v = meta.hidden;
+                if toggle_chip(ui, "Hidden", &mut v) {
+                    flag_changes.push(("hidden", v));
+                }
+                let mut v = meta.command;
+                if toggle_chip(ui, "Command", &mut v) {
+                    flag_changes.push(("command", v));
+                }
+                let mut v = meta.layer_controlled;
+                if toggle_chip(ui, "Layer controlled", &mut v) {
+                    flag_changes.push(("layerControlled", v));
+                }
+                let mut v = meta.must_finish;
+                if toggle_chip(ui, "Must finish", &mut v) {
+                    flag_changes.push(("mustFinish", v));
+                }
+                let mut v = meta.is_property;
+                if toggle_chip(ui, "Property", &mut v) {
+                    flag_changes.push(("isProperty", v));
+                }
+                let mut v = meta.interpolate_value;
+                if toggle_chip(ui, "Interpolate value", &mut v) {
+                    flag_changes.push(("interpolateVal", v));
                 }
             });
+            for (k, v) in flag_changes {
+                changed.push((k, serde_json::Value::Bool(v)));
+            }
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Priority").color(t::TEXT).size(12.0));
+                let mut prio = meta.priority as f32;
+                if t::num_field(ui, &mut prio, 54.0, 0.05, -1000.0..=1000.0, 0, None).changed() {
+                    changed.push(("priority", serde_json::json!(prio.round() as i64)));
+                }
+                ui.label(egui::RichText::new("Order").color(t::TEXT).size(12.0));
+                let mut order = meta.order as f32;
+                if t::num_field(ui, &mut order, 54.0, 0.05, -1000.0..=1000.0, 0, None).changed() {
+                    changed.push(("order", serde_json::json!(order.round() as i64)));
+                }
+            });
+
+            if meta.kind == CpmAnimKind::ValueLayer {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Max value").color(t::TEXT).size(12.0));
+                    let mut mv = meta.max_value as f32;
+                    if t::num_field(ui, &mut mv, 54.0, 0.2, 0.0..=255.0, 0, None).changed() {
+                        changed.push(("maxValue", serde_json::json!(mv.round() as i64)));
+                    }
+                    ui.label(egui::RichText::new("Default").color(t::TEXT).size(12.0));
+                    let mut ld = meta.layer_default;
+                    if t::num_field(ui, &mut ld, 54.0, 0.005, 0.0..=1.0, 2, None).changed() {
+                        changed.push(("layerDefault", serde_json::json!((ld * 1000.0).round() / 1000.0)));
+                    }
+                });
+                ui.label(
+                    egui::RichText::new("maxValue 0 behaves as 255; runtime byte / 256, interpolated over 50 ms when Interpolate value is on.")
+                        .color(t::TEXT_SUBTLE)
+                        .size(10.5),
+                );
+            }
+
+            if app.ui.anim_group_idx != Some(idx) {
+                app.ui.anim_group_idx = Some(idx);
+                app.ui.anim_group_buf = meta.group.clone().unwrap_or_default();
+            }
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Group").color(t::TEXT).size(12.0));
+            let group_resp = ui.add(
+                egui::TextEdit::singleline(&mut app.ui.anim_group_buf)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("(none)"),
+            );
+            if group_resp.lost_focus() {
+                let new_group = app.ui.anim_group_buf.trim().to_string();
+                if new_group != meta.group.clone().unwrap_or_default() {
+                    if new_group.is_empty() {
+                        changed.push(("group", serde_json::Value::Null));
+                    } else {
+                        changed.push(("group", serde_json::Value::String(new_group)));
+                    }
+                }
+            }
+
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Interpolator").color(t::TEXT).size(12.0));
             let cur_kind = app.anim_interpolator(idx);
             egui::ComboBox::from_id_salt("anim_interp_combo")
                 .width(ui.available_width().min(236.0))
@@ -220,25 +424,16 @@ pub fn tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
                     }
                 });
             ui.label(
-                egui::RichText::new("Interpolator: CPM samples every channel across all frames (spline, linear, trigonometric or step).")
+                egui::RichText::new("CPM samples every channel across all frames (spline, linear, trigonometric or step).")
                     .color(t::TEXT_SUBTLE)
                     .size(10.5),
             );
-            ui.add_space(2.0);
-            let mut time = app.anim.time_ms.clamp(0.0, info.duration);
-            if ui.add(egui::Slider::new(&mut time, 0.0..=info.duration).show_value(false)).changed() {
-                app.anim.time_ms = time;
-                app.anim_rev += 1;
-            }
+
             for (key, val) in changed {
                 app.set_anim_property(idx, key, val);
             }
-            ui.label(
-                egui::RichText::new(format!("{:.0} / {:.0} ms", app.anim.time_ms, info.duration))
-                    .color(t::TEXT_SUBTLE)
-                    .size(11.0)
-                    .monospace(),
-            );
+
+            ui.add_space(6.0);
             ui.label(egui::RichText::new(format!("file: {}", info.file)).color(t::TEXT_SUBTLE).size(10.5).monospace());
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -251,7 +446,51 @@ pub fn tab(app: &mut RustbenchApp, ui: &mut egui::Ui) {
                 }
             });
         }
+    } else if !show_list {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("No animation selected").color(t::TEXT_LIGHT).size(14.0));
+        ui.label(
+            egui::RichText::new("Select an animation in the ANIMATIONS panel on the left, or create one.")
+                .color(t::TEXT_SUBTLE)
+                .size(11.5),
+        );
+        if t::primary_button(ui, "Create Animation").clicked() {
+            app.add_cpm_animation();
+        }
     }
+
+    // CPM animated textures declared in config.json `textures.<sheet>.anim[]`.
+    let regions = animated_regions(app.project.cpm.textures_section.as_ref());
+    if !regions.is_empty() {
+        ui.add_space(8.0);
+        t::section(ui, "ANIMATED TEXTURES");
+        let mut sheets: Vec<&String> = regions.keys().collect();
+        sheets.sort();
+        let mut total = 0usize;
+        for sheet in sheets {
+            for r in &regions[sheet] {
+                total += 1;
+                let axis = if r.an_x { "X" } else { "Y" };
+                let interp = if r.interpolate { " · interpolated" } else { "" };
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{sheet}: {}× {} ms → ({},{}) {}×{} from ({},{}) {axis}{interp}",
+                        r.frame_count, r.frame_time, r.start[0], r.start[1], r.size[0], r.size[1], r.from[0], r.from[1]
+                    ))
+                    .color(t::TEXT)
+                    .size(11.0),
+                );
+            }
+        }
+        ui.label(
+            egui::RichText::new(format!(
+                "{total} region(s) composited live into the viewport texture from config.json (frame = floor(t / frameTime) % frameCount)."
+            ))
+            .color(t::TEXT_SUBTLE)
+            .size(10.5),
+        );
+    }
+
     if !app.project.animations.is_empty() {
         ui.add_space(8.0);
         ui.label(egui::RichText::new(format!("Blockbench animations: {}", app.project.animations.len())).color(t::TEXT_SUBTLE).size(11.0));
@@ -340,15 +579,27 @@ pub fn animations_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
                     FontId::proportional(13.5),
                     if selected { t::TEXT_LIGHT } else { t::TEXT },
                 );
-                let mut meta = format!("{:.0} ms  |  {} frames", info.duration, info.frames);
+                let badge = info.meta.badge();
+                let badge_color = kind_color(info.meta.kind);
+                let galley = p.layout_no_wrap(badge, FontId::proportional(10.0), badge_color);
+                let bw = galley.size().x;
+                let bh = galley.size().y;
+                p.galley(Pos2::new(rect.left() + 32.0, rect.center().y + 8.5 - bh * 0.5), galley, badge_color);
+                let mut meta = format!("  ·  {:.0} ms  ·  {} fr", info.duration, info.frames);
                 if info.looping {
-                    meta.push_str("  |  loop");
+                    meta.push_str("  ·  loop");
+                }
+                if info.additive {
+                    meta.push_str("  ·  add");
+                }
+                if info.meta.hidden {
+                    meta.push_str("  ·  hidden");
                 }
                 p.text(
-                    Pos2::new(rect.left() + 32.0, rect.center().y + 8.5),
+                    Pos2::new(rect.left() + 32.0 + bw, rect.center().y + 8.5),
                     Align2::LEFT_CENTER,
                     meta,
-                    FontId::proportional(11.0),
+                    FontId::proportional(10.5),
                     t::TEXT_SUBTLE,
                 );
                 if resp.clicked() {
@@ -394,8 +645,9 @@ pub fn keyframe_placeholder_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
         });
         return;
     };
-    let frame = app.anim_frame_at_time(ai, app.anim.time_ms);
+    let frame = app.anim_current_frame(ai);
     let total = app.anim_frame_count(ai);
+    let dynamic_anim = app.anim_is_dynamic(ai);
 
     // Toolbar: add keyframe for selection, delete selected keyframe.
     let width = ui.available_width();
@@ -415,7 +667,11 @@ pub fn keyframe_placeholder_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
     ui.painter().text(
         Pos2::new(trect.right() - 10.0, trect.center().y),
         Align2::RIGHT_CENTER,
-        format!("Frame {} / {}  @ {:.0} ms", frame + 1, total.max(1), app.anim.time_ms),
+        if dynamic_anim {
+            format!("Frame {} / {}  @ param {:.2}", frame + 1, total.max(1), app.anim.param)
+        } else {
+            format!("Frame {} / {}  @ {:.0} ms", frame + 1, total.max(1), app.anim.time_ms)
+        },
         FontId::proportional(11.5),
         t::TEXT_SUBTLE,
     );
@@ -544,18 +800,39 @@ fn summarize_comp(comp: &serde_json::Value) -> String {
 // ---------------------------------------------------------------------------
 
 pub fn bone_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
-    // Header strip similar to the properties tabs.
+    // Header strip with two tabs: KEYFRAME (bone/keyframe editing) and
+    // ANIMATION (CPM animation preview, flags and animated textures).
     let width = ui.available_width();
     let (hrect, _) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::hover());
+    let tab_w = 104.0;
+    let kf_rect = Rect::from_min_size(hrect.min, Vec2::new(tab_w, hrect.height()));
+    let an_rect = Rect::from_min_size(Pos2::new(hrect.left() + tab_w, hrect.top()), Vec2::new(tab_w, hrect.height()));
+    let kf_resp = ui.interact(kf_rect, ui.scope_id().with("anim_right_tab_keyframe"), Sense::click());
+    let an_resp = ui.interact(an_rect, ui.scope_id().with("anim_right_tab_animation"), Sense::click());
+    if kf_resp.clicked() {
+        app.ui.anim_show_settings = false;
+    }
+    if an_resp.clicked() {
+        app.ui.anim_show_settings = true;
+    }
     {
         let p = ui.painter().clone();
         p.rect_filled(hrect, CornerRadius::ZERO, t::BG_BACK);
-        let r = Rect::from_min_size(hrect.min, Vec2::new(104.0, 36.0));
-        p.rect_filled(r, CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, t::BG_UI);
-        p.rect_filled(Rect::from_min_size(Pos2::new(r.left() + 3.0, r.top() + 6.0), Vec2::new(3.0, 24.0)), CornerRadius::same(2), t::ACCENT);
-        p.text(Pos2::new(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, "KEYFRAME", FontId::proportional(13.0), t::TEXT_LIGHT);
+        for (rect, label, active, hovered) in [
+            (kf_rect, "KEYFRAME", !app.ui.anim_show_settings, kf_resp.hovered()),
+            (an_rect, "ANIMATION", app.ui.anim_show_settings, an_resp.hovered()),
+        ] {
+            if active {
+                p.rect_filled(rect, CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, t::BG_UI);
+                p.rect_filled(Rect::from_min_size(Pos2::new(rect.left() + 3.0, rect.top() + 6.0), Vec2::new(3.0, 24.0)), CornerRadius::same(2), t::ACCENT);
+                p.text(Pos2::new(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(13.0), t::TEXT_LIGHT);
+            } else {
+                let color = if hovered { t::TEXT } else { t::TEXT_SUBTLE };
+                p.text(Pos2::new(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), color);
+            }
+        }
         p.text(
-            Pos2::new(r.left() + 86.0, r.center().y),
+            Pos2::new(kf_rect.left() + 86.0, kf_rect.center().y),
             Align2::CENTER_CENTER,
             t::mi::MORE_VERT,
             FontId::new(15.0, t::material()),
@@ -568,6 +845,12 @@ pub fn bone_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
         .id_salt("bone_panel_scroll")
         .auto_shrink([false; 2])
         .show(ui, |ui| {
+            if app.ui.anim_show_settings {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin { left: 10, right: 10, top: 4, bottom: 10 })
+                    .show(ui, |ui| settings_panel(app, ui));
+                return;
+            }
             egui::Frame::new().inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 10 }).show(ui, |ui| {
                 let Some((sid, name)) = selected_store(app) else {
                     ui.add_space(8.0);
@@ -583,13 +866,23 @@ pub fn bone_panel(app: &mut RustbenchApp, ui: &mut egui::Ui) {
                 ui.add_space(2.0);
                 ui.label(egui::RichText::new(&name).color(t::TEXT_LIGHT).size(17.0));
                 if let Some(ai) = app.anim.selected {
-                    let frame = app.anim_frame_at_time(ai, app.anim.time_ms);
+                    let frame = app.anim_current_frame(ai);
                     let total = app.anim_frame_count(ai);
-                    ui.label(
-                        egui::RichText::new(format!("Frame {} / {}  @ {:.0} ms", frame + 1, total.max(1), app.anim.time_ms))
-                            .color(t::TEXT_SUBTLE)
-                            .size(12.0),
-                    );
+                    let frame_txt = if app.anim_is_dynamic(ai) {
+                        format!("Frame {} / {}  @ param {:.2}", frame + 1, total.max(1), app.anim.param)
+                    } else {
+                        format!("Frame {} / {}  @ {:.0} ms", frame + 1, total.max(1), app.anim.time_ms)
+                    };
+                    ui.label(egui::RichText::new(frame_txt).color(t::TEXT_SUBTLE).size(12.0));
+                    if let Some((file, v)) = app.project.cpm.animations.get(ai) {
+                        let info = describe(file, v);
+                        ui.horizontal(|ui| {
+                            t::badge(ui, &info.meta.badge(), kind_color(info.meta.kind));
+                            if info.additive {
+                                t::badge(ui, "ADDITIVE", t::ACCENT);
+                            }
+                        });
+                    }
                     ui.add_space(6.0);
                     if t::primary_button(ui, "Add / Update Keyframe at Playhead").clicked() {
                         app.anim_add_keyframe(Some(sid));
@@ -794,48 +1087,59 @@ pub fn timeline_panel(app: &mut RustbenchApp, ui: &mut egui::Ui, ctx: &egui::Con
         let has_anim = app.anim.selected.is_some();
         let duration = app.anim.selected.map(|ai| app.anim_duration(ai)).unwrap_or(1000.0);
         let frames = app.anim.selected.map(|ai| app.anim_frame_count(ai)).unwrap_or(0);
+        let dynamic_anim = app.anim.selected.map(|ai| app.anim_is_dynamic(ai)).unwrap_or(false);
 
         if t::icon_button_ex(&mut child, t::fa::BACKWARD, &t::fa(), 12.0, "Jump to start", false, has_anim, 28.0).clicked() {
-            app.anim.time_ms = 0.0;
-            app.anim.playing = false;
-            app.anim_rev += 1;
-        }
-        if t::icon_button_ex(&mut child, t::fa::STEP_BACKWARD, &t::fa(), 12.0, "Previous frame", false, has_anim, 28.0).clicked() {
             if let Some(ai) = app.anim.selected {
-                let f = app.anim_frame_at_time(ai, app.anim.time_ms);
-                let n = app.anim_frame_count(ai).max(1);
-                let pf = if f == 0 { n - 1 } else { f - 1 };
-                app.anim.time_ms = (pf as f32 + 0.5) / n as f32 * duration;
+                app.anim_set_time(ai, 0.0, true);
+            } else {
+                app.anim.time_ms = 0.0;
                 app.anim.playing = false;
                 app.anim_rev += 1;
             }
         }
+        if t::icon_button_ex(&mut child, t::fa::STEP_BACKWARD, &t::fa(), 12.0, "Previous frame", false, has_anim, 28.0).clicked() {
+            if let Some(ai) = app.anim.selected {
+                let f = app.anim_current_frame(ai);
+                let n = app.anim_frame_count(ai).max(1);
+                let pf = if f == 0 { n - 1 } else { f - 1 };
+                app.anim_set_time(ai, (pf as f32 + 0.5) / n as f32 * duration, true);
+            }
+        }
         let playing = app.anim.playing;
-        if t::icon_button_ex(&mut child, if playing { t::fa::PAUSE } else { t::fa::PLAY }, &t::fa(), 13.0, "Play / Pause (Space)", playing, has_anim, 30.0).clicked() {
+        if t::icon_button_ex(&mut child, if playing { t::fa::PAUSE } else { t::fa::PLAY }, &t::fa(), 13.0, "Play / Pause (Space)", playing, has_anim && !dynamic_anim, 30.0).clicked() {
             if app.anim.selected.is_some() {
                 app.anim.playing = !app.anim.playing;
             }
         }
         if t::icon_button_ex(&mut child, t::fa::STEP_FORWARD, &t::fa(), 12.0, "Next frame", false, has_anim, 28.0).clicked() {
             if let Some(ai) = app.anim.selected {
-                let f = app.anim_frame_at_time(ai, app.anim.time_ms);
+                let f = app.anim_current_frame(ai);
                 let n = app.anim_frame_count(ai).max(1);
                 let nf = (f + 1) % n;
-                app.anim.time_ms = (nf as f32 + 0.5) / n as f32 * duration;
+                app.anim_set_time(ai, (nf as f32 + 0.5) / n as f32 * duration, true);
+            }
+        }
+        if t::icon_button_ex(&mut child, t::fa::FORWARD, &t::fa(), 12.0, "Jump to end", false, has_anim, 28.0).clicked() {
+            if let Some(ai) = app.anim.selected {
+                let t = if dynamic_anim { duration } else { (duration - 0.01).max(0.0) };
+                app.anim_set_time(ai, t, true);
+            } else {
+                app.anim.time_ms = (duration - 0.01).max(0.0);
                 app.anim.playing = false;
                 app.anim_rev += 1;
             }
         }
-        if t::icon_button_ex(&mut child, t::fa::FORWARD, &t::fa(), 12.0, "Jump to end", false, has_anim, 28.0).clicked() {
-            app.anim.time_ms = (duration - 0.01).max(0.0);
-            app.anim.playing = false;
-            app.anim_rev += 1;
-        }
         child.add_space(6.0);
-        let time_text = format!("{:.2}s / {:.2}s", app.anim.time_ms / 1000.0, duration / 1000.0);
-        child.label(egui::RichText::new(time_text).size(12.5).color(t::TEXT).monospace());
+        if dynamic_anim {
+            let time_text = format!("param {:.2}  (value layer / state pose)", app.anim.param);
+            child.label(egui::RichText::new(time_text).size(12.0).color(t::TEXT).monospace());
+        } else {
+            let time_text = format!("{:.2}s / {:.2}s", app.anim.time_ms / 1000.0, duration / 1000.0);
+            child.label(egui::RichText::new(time_text).size(12.5).color(t::TEXT).monospace());
+        }
         if let Some(ai) = app.anim.selected {
-            let frame = app.anim_frame_at_time(ai, app.anim.time_ms);
+            let frame = app.anim_current_frame(ai);
             child.add_space(6.0);
             child.label(egui::RichText::new(format!("frame {} / {}", frame + 1, frames.max(1))).size(12.0).color(t::TEXT_SUBTLE));
         }
@@ -851,7 +1155,7 @@ pub fn timeline_panel(app: &mut RustbenchApp, ui: &mut egui::Ui, ctx: &egui::Con
             right_ui.add_space(6.0);
             if t::icon_button_ex(&mut right_ui, t::fa::TRASH, &t::fa(), 12.5, "Remove current frame", false, has_anim && frames > 1, 26.0).clicked() {
                 if let Some(ai) = app.anim.selected {
-                    let f = app.anim_frame_at_time(ai, app.anim.time_ms);
+                    let f = app.anim_current_frame(ai);
                     app.anim_remove_frame(ai, f);
                 }
             }
@@ -897,6 +1201,10 @@ pub fn timeline_panel(app: &mut RustbenchApp, ui: &mut egui::Ui, ctx: &egui::Con
     };
     let duration = app.anim_duration(ai).max(1.0);
     let frames = app.anim_frame_count(ai).max(1);
+    let dynamic_anim = app.anim_is_dynamic(ai);
+    // Dynamic CPM animations (value layers / state poses) have no clock: the
+    // timeline maps 0..duration onto the 0..1 state parameter.
+    let playhead_ms = if dynamic_anim { app.anim.param.clamp(0.0, 1.0) * duration } else { app.anim.time_ms };
 
     let left_pad = 12.0;
     let label_w = 96.0;
@@ -910,7 +1218,7 @@ pub fn timeline_panel(app: &mut RustbenchApp, ui: &mut egui::Ui, ctx: &egui::Con
     let base_px_per_ms = track_rect.width() / duration;
     let px_per_ms = base_px_per_ms * zoom;
     let win_ms = duration / zoom;
-    let center = if app.anim.playing { app.anim.time_ms } else { app.anim.time_ms };
+    let center = playhead_ms;
     let win_start = (center - win_ms * 0.5).clamp(0.0, (duration - win_ms).max(0.0));
     let win_end = (win_start + win_ms).min(duration);
     let x_of = |ms: f32| -> f32 { track_rect.left() + (ms.clamp(win_start, win_end) - win_start) * px_per_ms };
@@ -937,7 +1245,7 @@ pub fn timeline_panel(app: &mut RustbenchApp, ui: &mut egui::Ui, ctx: &egui::Con
     painter.text(
         Pos2::new(body_rect.left() + 10.0, track_rect.top() + 16.0),
         Align2::LEFT_CENTER,
-        format!("{frames} frames"),
+        if dynamic_anim { format!("{frames} frames · state") } else { format!("{frames} frames") },
         FontId::proportional(11.5),
         t::TEXT_SUBTLE,
     );
@@ -1076,9 +1384,7 @@ pub fn timeline_panel(app: &mut RustbenchApp, ui: &mut egui::Ui, ctx: &egui::Con
         }
     }
     if let Some(tms) = scrub_to {
-        app.anim.time_ms = tms;
-        app.anim.playing = false;
-        app.anim_rev += 1;
+        app.anim_set_time(ai, tms, true);
     }
     if let Some((sid, fi)) = diamond_hit {
         app.ui.selected_keyframe = Some((sid, fi));
@@ -1096,7 +1402,7 @@ pub fn timeline_panel(app: &mut RustbenchApp, ui: &mut egui::Ui, ctx: &egui::Con
     }
 
     // Playhead.
-    let px = x_of(app.anim.time_ms);
+    let px = x_of(if dynamic_anim { app.anim.param.clamp(0.0, 1.0) * duration } else { app.anim.time_ms });
     painter.line_segment([Pos2::new(px, ruler_rect.top()), Pos2::new(px, track_rect.bottom())], Stroke::new(2.0, t::ACCENT));
     let tri = vec![Pos2::new(px - 6.0, ruler_rect.top()), Pos2::new(px + 6.0, ruler_rect.top()), Pos2::new(px, ruler_rect.top() + 9.0)];
     painter.add(egui::Shape::convex_polygon(tri, t::ACCENT, Stroke::NONE));

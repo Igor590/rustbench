@@ -1,6 +1,6 @@
 [package]
 name = "rustbench"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 
 [dependencies]
@@ -20,3 +20,6 @@ zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [build-dependencies]
 tauri-winres = "0.3"
+
+[target."cfg(windows)".dependencies]
+consolex = { version = "0.1.0", default-features = false }
