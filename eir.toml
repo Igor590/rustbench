@@ -61,8 +61,78 @@ cargo_root = "."
 test = "render_scene::additive_animation_sampling_uses_cpm_to_blockbench_signs"
 fixture = "tests/fixtures/claude_teste1.cpmproject"
 
+[[units]]
+cargo_root = "."
+test = "editing::copy_paste_clones_cube_with_offset_and_unique_name"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::copy_paste_clones_group_subtree"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::delete_respects_locks_and_selects_parent"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::rotate_selected_90_degrees_swaps_bounds_and_reverses"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::flip_selected_mirrors_two_cube_selection_in_place"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::flags_uv_toggles_and_pivot_center"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::find_replace_and_undo_restore_names"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::texture_operations_are_self_inverse_and_undoable"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::painting_brush_flood_fill_and_picker_pixels"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::add_cpm_layer2_parts_and_reset_rig"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::animation_keyframe_add_edit_remove_and_frames"
+fixture = "tests/fixtures/claude_teste1.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::animation_create_and_delete"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::modes_switch_and_keep_right_tab_consistent"
+fixture = "tests/fixtures/red_base.cpmproject"
+
+[[units]]
+cargo_root = "."
+test = "editing::project_meta_roundtrip_keeps_cpm_fields"
+fixture = "tests/fixtures/red_base.cpmproject"
+
 [ui]
 enabled = true
 original = "docs/screenshots/red-base"
 port = "docs/screenshots/red-base"
-states = ["editor.png", "project.png", "textures.png"]
+states = ["editor.png", "paint.png", "animate.png", "project.png", "textures.png"]

@@ -12,7 +12,7 @@ use glam::Vec3;
 
 use crate::io;
 use crate::model::{
-    Cube, Face, Format, Group, Node, Project, Texture, new_store_id, new_uuid,
+    Cube, Face, Format, Group, Node, Project, Texture, new_store_id, new_uuid, parts,
 };
 use crate::render::gpu::SceneRenderer;
 use crate::render::scene::{
@@ -25,6 +25,35 @@ pub enum PaintTool {
     Paint,
     Erase,
     Pick,
+    Fill,
+}
+
+/// Top-level editor mode, mirroring Blockbench's Edit / Paint / Animate tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorMode {
+    Edit,
+    Paint,
+    Animate,
+}
+
+impl EditorMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            EditorMode::Edit => "Edit",
+            EditorMode::Paint => "Paint",
+            EditorMode::Animate => "Animate",
+        }
+    }
+}
+
+/// Main tool of the Edit mode toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditTool {
+    Move,
+    Resize,
+    Rotate,
+    Pivot,
+    Vertex,
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +123,35 @@ pub struct UiState {
     /// Snapshot of the project taken when the current interaction started.
     pub edit_base: Option<Project>,
     pub last_paint_px: Option<(i32, i32)>,
+    // ---- Blockbench-like editor state ------------------------------------
+    pub left_split: f32,
+    pub right_split: f32,
+    /// Collapsed state for the side panel containers.
+    pub left_top_collapsed: bool,
+    pub left_bottom_collapsed: bool,
+    pub right_top_collapsed: bool,
+    pub outliner_collapsed: bool,
+    pub outliner_search_open: bool,
+    pub outliner_search: String,
+    pub show_settings: bool,
+    pub show_find: bool,
+    pub find_text: String,
+    pub replace_text: String,
+    pub selected_keyframe: Option<(i64, usize)>,
+    /// Nodes locked against accidental edits (UI-level, like Blockbench's lock).
+    pub locked: HashSet<String>,
+    pub tex_brush: u32,
+    pub tex_alpha: f32,
+    pub tex_show_grid: bool,
+    pub tex_show_uv: bool,
+    pub tex_mirror: bool,
+    pub timeline_zoom: f32,
+    pub paste_count: usize,
+    /// Last applied Edit toolbar tool selection highlight.
+    pub paint_color_popup: bool,
+    pub gizmo_world: bool,
+    pub show_close_confirm: bool,
+    pub outliner_sort: bool,
 }
 
 impl Default for UiState {
@@ -111,7 +169,7 @@ impl Default for UiState {
             egui_textures: HashMap::new(),
             tex_zoom: 0.0,
             tex_tool: PaintTool::None,
-            tex_color: [0.92, 0.36, 0.42],
+            tex_color: [0.929, 0.361, 0.424],
             selected_texture: None,
             rename: None,
             rename_focus: false,
@@ -120,6 +178,31 @@ impl Default for UiState {
             selected_face: 0,
             edit_base: None,
             last_paint_px: None,
+            left_split: 0.50,
+            right_split: 0.46,
+            left_top_collapsed: false,
+            left_bottom_collapsed: false,
+            right_top_collapsed: false,
+            outliner_collapsed: false,
+            outliner_search_open: false,
+            outliner_search: String::new(),
+            show_settings: false,
+            show_find: false,
+            find_text: String::new(),
+            replace_text: String::new(),
+            selected_keyframe: None,
+            locked: HashSet::new(),
+            tex_brush: 1,
+            tex_alpha: 1.0,
+            tex_show_grid: false,
+            tex_show_uv: true,
+            tex_mirror: false,
+            timeline_zoom: 1.0,
+            paste_count: 0,
+            paint_color_popup: false,
+            gizmo_world: false,
+            show_close_confirm: false,
+            outliner_sort: false,
         }
     }
 }
@@ -129,9 +212,18 @@ pub struct RustbenchApp {
     pub path: Option<PathBuf>,
     pub dirty: bool,
     pub selection: Option<Node>,
+    /// Full selection (Blockbench supports multi-selection with Ctrl/Shift).
+    pub selection_set: Vec<Node>,
     pub hovered: Option<Node>,
+    pub mode: EditorMode,
+    pub edit_tool: EditTool,
+    pub clipboard: Option<(Project, Vec<Node>)>,
     pub camera: OrbitCamera,
     pub show_grid: bool,
+    pub show_checker_bg: bool,
+    pub show_fps: bool,
+    pub show_hud: bool,
+    pub show_gizmo: bool,
     pub render_state: Option<egui_wgpu::RenderState>,
     pub renderer: Option<SceneRenderer>,
     pub undo_stack: Vec<Project>,
@@ -157,19 +249,26 @@ pub struct RustbenchApp {
 }
 
 impl RustbenchApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
-        let render_state = cc.wgpu_render_state.clone();
-        let renderer = render_state.as_ref().map(|rs| SceneRenderer::new(&rs.device, &rs.queue));
-        let mut app = Self {
-            project: Project::new_cpm("untitled"),
+    /// App state without a GPU/eframe context. Used by tests and headless tooling.
+    pub fn headless(project: Project) -> Self {
+        Self {
+            project,
             path: None,
             dirty: false,
             selection: None,
+            selection_set: Vec::new(),
             hovered: None,
+            mode: EditorMode::Edit,
+            edit_tool: EditTool::Move,
+            clipboard: None,
             camera: OrbitCamera::default(),
             show_grid: true,
-            render_state,
-            renderer,
+            show_checker_bg: true,
+            show_fps: true,
+            show_hud: false,
+            show_gizmo: true,
+            render_state: None,
+            renderer: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             scene_rev: 1,
@@ -189,7 +288,15 @@ impl RustbenchApp {
             viewport_rect: None,
             viewport_tex: None,
             title_dirty: true,
-        };
+        }
+    }
+
+    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
+        let render_state = cc.wgpu_render_state.clone();
+        let renderer = render_state.as_ref().map(|rs| SceneRenderer::new(&rs.device, &rs.queue));
+        let mut app = Self::headless(Project::new_cpm("untitled"));
+        app.render_state = render_state;
+        app.renderer = renderer;
         crate::ui::theme::apply(&cc.egui_ctx);
         if let Some(path) = initial {
             app.open_path(&path);
@@ -203,6 +310,23 @@ impl RustbenchApp {
             } else if let Some(g) = app.project.groups.iter().find(|g| g.name == sel) {
                 app.selection = Some(Node::Group(g.uuid.clone()));
             }
+            app.selection_set = app.selection.iter().cloned().collect();
+        }
+        if let Ok(mode) = std::env::var("RUSTBENCH_MODE") {
+            app.set_mode(match mode.as_str() {
+                "paint" => EditorMode::Paint,
+                "animate" => EditorMode::Animate,
+                _ => EditorMode::Edit,
+            });
+        }
+        if let Ok(tool) = std::env::var("RUSTBENCH_TEXTOOL") {
+            app.ui.tex_tool = match tool.as_str() {
+                "paint" => PaintTool::Paint,
+                "erase" => PaintTool::Erase,
+                "pick" => PaintTool::Pick,
+                "fill" => PaintTool::Fill,
+                _ => PaintTool::None,
+            };
         }
         if let Ok(tab) = std::env::var("RUSTBENCH_TAB") {
             app.ui.right_tab = match tab.as_str() {
@@ -211,6 +335,10 @@ impl RustbenchApp {
                 "animations" => crate::ui::RightTab::Animations,
                 _ => crate::ui::RightTab::Element,
             };
+            if app.ui.right_tab == crate::ui::RightTab::Project {
+                // The project tab is long; give it room in automated captures.
+                app.ui.right_split = 0.62;
+            }
         }
         if let Ok(anim) = std::env::var("RUSTBENCH_ANIM") {
             let idx = anim.parse::<usize>().ok().or_else(|| {
@@ -263,6 +391,116 @@ impl RustbenchApp {
     }
 
     /// Replaces the project with a fresh vanilla six-part CPM rig (keeping textures).
+    /// Adds one CPM root part (cape, elytra, armor, duplicate player parts)
+    /// built from the vanilla `parts` tables. Returns false when a root with
+    /// the same name is already present.
+    fn add_part_def(&mut self, def: &crate::model::parts::PartDef, duplicate: bool) -> bool {
+        let base_name = def.name;
+        let name = if duplicate { format!("{base_name}_dup") } else { base_name.to_string() };
+        let exists = self
+            .project
+            .root
+            .iter()
+            .filter_map(|n| match n {
+                Node::Group(id) => self.project.group(id),
+                Node::Cube(_) => None,
+            })
+            .any(|g| g.name == name);
+        if exists {
+            return false;
+        }
+        let slim = self.project.cpm.skin_type.eq_ignore_ascii_case("slim");
+        let part = parts::player_part(base_name, slim).unwrap_or(*def);
+        let origin = [-part.pos[0], 24.0 - part.pos[1], part.pos[2]];
+        let gid = new_uuid();
+        let mut g = Group::new(gid.clone(), name.clone(), origin);
+        g.store_id = if duplicate { new_store_id() } else { part.store_id };
+        g.duplicated = duplicate;
+
+        let size = part.size;
+        let from = [
+            origin[0] - part.offset[0] - size[0],
+            origin[1] - part.offset[1] - size[1],
+            origin[2] + part.offset[2],
+        ];
+        let to = [from[0] + size[0], from[1] + size[1], from[2] + size[2]];
+        let mut cube = Cube::new(new_uuid(), &name, from, to);
+        cube.origin = origin;
+        cube.box_uv = true;
+        cube.uv_offset = [part.uv[0] as f32, part.uv[1] as f32];
+        cube.store_id = new_store_id();
+        cube.cpm_has_texture = true;
+        let tex_uuid = self
+            .project
+            .default_texture()
+            .map(|t| t.uuid.clone());
+        for f in &mut cube.faces {
+            f.texture = tex_uuid.clone();
+            f.enabled = true;
+        }
+        if part.mirror {
+            cube.mirror_uv = true;
+        }
+        g.children.push(Node::Cube(cube.uuid.clone()));
+        self.project.cubes.push(cube);
+        self.project.groups.push(g);
+        self.project.root.push(Node::Group(gid));
+        true
+    }
+
+    /// Adds CPM plugin parts by group kind (see `CPM > Add Parts`).
+    pub fn add_cpm_part(&mut self, kind: &str) {
+        use crate::model::parts;
+        let slim = self.project.cpm.skin_type.eq_ignore_ascii_case("slim");
+        let mut defs: Vec<(parts::PartDef, bool)> = Vec::new();
+        match kind {
+            "cape" => {
+                if let Some(d) = parts::lookup_root("cape", slim) {
+                    defs.push((d, false));
+                }
+            }
+            "elytra" => {
+                for n in ["elytra_left", "elytra_right"] {
+                    if let Some(d) = parts::lookup_root(n, slim) {
+                        defs.push((d, false));
+                    }
+                }
+            }
+            "armor" => {
+                for d in parts::ROOT_TYPES.iter().filter(|d| d.name.starts_with("armor_")) {
+                    defs.push((*d, false));
+                }
+            }
+            "layer2" => {
+                for n in ["head", "body", "left_arm", "right_arm", "left_leg", "right_leg"] {
+                    if let Some(d) = parts::player_part(n, slim) {
+                        defs.push((d, true));
+                    }
+                }
+            }
+            _ => {}
+        }
+        if defs.is_empty() {
+            return;
+        }
+        self.push_undo();
+        let mut added = 0usize;
+        for (def, dup) in &defs {
+            if self.add_part_def(def, *dup) {
+                added += 1;
+            }
+        }
+        if added == 0 {
+            self.undo_stack.pop();
+            self.toast("Part already present");
+            return;
+        }
+        self.anim_rev += 1;
+        self.scene_rev += 1;
+        self.mark_dirty();
+        self.toast(format!("Added {added} CPM parts ({kind})"));
+    }
+
     pub fn reset_to_vanilla_rig(&mut self) {
         self.push_undo();
         let textures = self.project.textures.clone();
@@ -282,6 +520,8 @@ impl RustbenchApp {
         }
         self.project = p;
         self.selection = None;
+        self.selection_set.clear();
+        self.ui.locked.clear();
         self.hovered = None;
         self.ui.collapsed.clear();
         self.anim_rev += 1;
@@ -352,15 +592,12 @@ impl RustbenchApp {
 
     fn after_history_change(&mut self) {
         self.dirty = true;
-        if let Some(sel) = &self.selection {
-            if !self.project.contains_node(sel) {
-                self.selection = None;
-            }
-        }
+        self.retain_valid_selection();
         if self.anim.selected.map(|i| i >= self.project.cpm.animations.len()).unwrap_or(false) {
             self.anim.selected = None;
             self.anim.playing = false;
         }
+        self.ui.selected_keyframe = None;
         self.anim_rev += 1;
         self.scene_rev += 1;
         self.title_dirty = true;
@@ -375,6 +612,9 @@ impl RustbenchApp {
         self.path = path;
         self.dirty = false;
         self.selection = None;
+        self.selection_set.clear();
+        self.ui.selected_keyframe = None;
+        self.ui.locked.clear();
         self.hovered = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -581,39 +821,52 @@ impl RustbenchApp {
     }
 
     pub fn duplicate_selected(&mut self) {
-        let Some(sel) = self.selection.clone() else { return };
-        match sel.clone() {
-            Node::Cube(id) => {
-                let Some(orig) = self.project.cube(&id).cloned() else { return };
-                self.push_undo();
-                let mut copy = orig.clone();
-                copy.uuid = new_uuid();
-                copy.name = self.unique_cube_name(&orig.name);
-                copy.store_id = new_store_id();
-                copy.from[0] += 1.0;
-                copy.to[0] += 1.0;
-                copy.origin[0] += 1.0;
-                let new_id = copy.uuid.clone();
-                self.project.cubes.push(copy);
-                insert_after(&mut self.project, &sel, Node::Cube(new_id.clone()));
-                self.selection = Some(Node::Cube(new_id));
-                self.mark_dirty();
-                self.toast("Duplicated cube");
-            }
-            Node::Group(id) => {
-                let Some(orig) = self.project.group(&id).cloned() else { return };
-                self.push_undo();
-                let mut id_map: HashMap<String, String> = HashMap::new();
-                collect_group_ids(&orig, &mut id_map, &self.project);
-                let new_root = self.clone_group_tree(&orig, &mut id_map);
-                let new_id = new_root.uuid.clone();
-                self.project.groups.push(new_root);
-                insert_after(&mut self.project, &sel, Node::Group(new_id.clone()));
-                self.selection = Some(Node::Group(new_id));
-                self.mark_dirty();
-                self.toast("Duplicated group");
-            }
+        let nodes = self.top_level_selection();
+        if nodes.is_empty() {
+            return;
         }
+        self.push_undo();
+        let mut new_nodes = Vec::new();
+        let mut last_id: Option<Node> = None;
+        for sel in nodes {
+            match sel.clone() {
+                Node::Cube(id) => {
+                    let Some(orig) = self.project.cube(&id).cloned() else { continue };
+                    let mut copy = orig.clone();
+                    copy.uuid = new_uuid();
+                    copy.name = self.unique_cube_name(&orig.name);
+                    copy.store_id = new_store_id();
+                    copy.from[0] += 1.0;
+                    copy.to[0] += 1.0;
+                    copy.origin[0] += 1.0;
+                    let new_id = copy.uuid.clone();
+                    self.project.cubes.push(copy);
+                    insert_after(&mut self.project, &sel, Node::Cube(new_id.clone()));
+                    new_nodes.push(Node::Cube(new_id));
+                }
+                Node::Group(id) => {
+                    let Some(orig) = self.project.group(&id).cloned() else { continue };
+                    let mut id_map: HashMap<String, String> = HashMap::new();
+                    collect_group_ids(&orig, &mut id_map, &self.project);
+                    let new_root = self.clone_group_tree(&orig, &mut id_map);
+                    let new_id = new_root.uuid.clone();
+                    self.project.groups.push(new_root);
+                    insert_after(&mut self.project, &sel, Node::Group(new_id.clone()));
+                    new_nodes.push(Node::Group(new_id));
+                }
+            }
+            last_id = Some(sel);
+        }
+        let _ = last_id;
+        if new_nodes.is_empty() {
+            self.undo_stack.pop();
+            return;
+        }
+        let count = new_nodes.len();
+        self.select_many(new_nodes);
+        self.anim_rev += 1;
+        self.mark_dirty();
+        self.toast(if count == 1 { "Duplicated".to_string() } else { format!("Duplicated {count} elements") });
     }
 
     fn clone_group_tree(&mut self, orig: &Group, id_map: &mut HashMap<String, String>) -> Group {
@@ -649,25 +902,681 @@ impl RustbenchApp {
         g
     }
 
+    /// Removes nodes whose ancestor group is also in the list (so deleting a
+    /// group does not try to delete its children twice).
+    fn top_level_selection(&self) -> Vec<Node> {
+        let selected: Vec<Node> = self.selected_nodes().into_iter().filter(|n| self.project.contains_node(n)).collect();
+        selected
+            .iter()
+            .filter(|n| {
+                !selected.iter().any(|a| match a {
+                    Node::Group(gid) => self.project.is_ancestor(gid, n),
+                    Node::Cube(_) => false,
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn delete_selected(&mut self) {
-        let Some(sel) = self.selection.clone() else { return };
-        if !self.project.contains_node(&sel) {
+        let nodes: Vec<Node> = self
+            .top_level_selection()
+            .into_iter()
+            .filter(|n| !self.ui.locked.contains(node_id(n)))
+            .collect();
+        if nodes.is_empty() {
+            if !self.selection_set.is_empty() {
+                // Everything selected is locked: keep the selection so the user
+                // can unlock it (or check the lock badge).
+                self.toast("Selection is locked");
+                return;
+            }
             self.selection = None;
+            self.selection_set.clear();
             return;
         }
         self.push_undo();
-        let parent = self.project.parent_of(&sel).map(Node::Group);
-        self.project.remove_node(&sel);
+        let parent = self.project.parent_of(&nodes[0]).map(Node::Group);
+        for n in &nodes {
+            self.project.remove_node(n);
+        }
+        self.selection_set.clear();
+        self.retain_valid_selection();
         self.selection = parent.filter(|p| self.project.contains_node(p));
+        if let Some(p) = &self.selection {
+            self.selection_set.push(p.clone());
+        }
         self.anim_rev += 1;
         self.mark_dirty();
-        self.toast("Deleted");
+        self.toast(if nodes.len() == 1 { "Deleted".to_string() } else { format!("Deleted {} elements", nodes.len()) });
+    }
+
+    pub fn copy_selected(&mut self) {
+        let nodes = self.top_level_selection();
+        if nodes.is_empty() {
+            self.toast("Nothing to copy");
+            return;
+        }
+        self.clipboard = Some((self.project.clone(), nodes));
+        self.ui.paste_count = 0;
+        self.toast("Copied to clipboard");
+    }
+
+    pub fn cut_selected(&mut self) {
+        let nodes: Vec<Node> = self
+            .top_level_selection()
+            .into_iter()
+            .filter(|n| !self.ui.locked.contains(node_id(n)))
+            .collect();
+        if nodes.is_empty() {
+            return;
+        }
+        self.clipboard = Some((self.project.clone(), nodes.clone()));
+        self.ui.paste_count = 0;
+        self.delete_selected();
+        self.toast("Cut to clipboard");
+    }
+
+    fn unique_cube_name_in(project: &Project, base: &str) -> String {
+        let mut i = 0;
+        loop {
+            let name = if i == 0 { base.to_string() } else { format!("{base}{i}") };
+            if !project.cubes.iter().any(|c| c.name == name) {
+                return name;
+            }
+            i += 1;
+        }
+    }
+
+    fn unique_group_name_in(project: &Project, base: &str) -> String {
+        let mut i = 0;
+        loop {
+            let name = if i == 0 { base.to_string() } else { format!("{base}{i}") };
+            if !project.groups.iter().any(|g| g.name == name) {
+                return name;
+            }
+            i += 1;
+        }
+    }
+
+    fn clone_cube_from_snapshot(&mut self, orig: &Cube, shift: [f32; 3]) -> Node {
+        let mut c = orig.clone();
+        c.uuid = new_uuid();
+        c.name = Self::unique_cube_name_in(&self.project, &orig.name);
+        c.store_id = new_store_id();
+        for i in 0..3 {
+            c.from[i] += shift[i];
+            c.to[i] += shift[i];
+            c.origin[i] += shift[i];
+        }
+        let id = c.uuid.clone();
+        self.project.cubes.push(c);
+        Node::Cube(id)
+    }
+
+    fn clone_group_from_snapshot(&mut self, src: &Project, gid: &str, shift: [f32; 3]) -> Option<Node> {
+        let orig = src.group(gid)?.clone();
+        let mut g = orig.clone();
+        g.uuid = new_uuid();
+        // Reserve the unique name immediately so sibling clones cannot collide
+        // with each other while the subtree is built.
+        g.name = Self::unique_group_name_in(&self.project, &orig.name);
+        g.store_id = new_store_id();
+        for i in 0..3 {
+            g.origin[i] += shift[i];
+        }
+        g.children = Vec::new();
+        let id = g.uuid.clone();
+        self.project.groups.push(g);
+        let mut children = Vec::new();
+        for ch in &orig.children {
+            match ch {
+                Node::Cube(cid) => {
+                    if let Some(c) = src.cube(cid) {
+                        children.push(self.clone_cube_from_snapshot(c, shift));
+                    }
+                }
+                Node::Group(sub) => {
+                    if let Some(node) = self.clone_group_from_snapshot(src, sub, shift) {
+                        children.push(node);
+                    }
+                }
+            }
+        }
+        if let Some(g) = self.project.group_mut(&id) {
+            g.children = children;
+        }
+        Some(Node::Group(id))
+    }
+
+    pub fn paste_clipboard(&mut self) {
+        let Some((src, nodes)) = self.clipboard.clone() else {
+            self.toast("Clipboard is empty");
+            return;
+        };
+        let parent = match &self.selection {
+            Some(Node::Group(id)) => Some(id.clone()),
+            Some(Node::Cube(id)) => self.project.parent_group_of_cube(id),
+            None => None,
+        };
+        let shift = [1.0, 0.0, 0.0];
+        self.push_undo();
+        let mut new_nodes = Vec::new();
+        for n in &nodes {
+            match n {
+                Node::Cube(cid) => {
+                    if let Some(c) = src.cube(cid) {
+                        new_nodes.push(self.clone_cube_from_snapshot(c, shift));
+                    }
+                }
+                Node::Group(gid) => {
+                    if let Some(node) = self.clone_group_from_snapshot(&src, gid, shift) {
+                        new_nodes.push(node);
+                    }
+                }
+            }
+        }
+        if new_nodes.is_empty() {
+            self.undo_stack.pop();
+            return;
+        }
+        for n in &new_nodes {
+            match (&parent, n) {
+                (Some(pid), _) => {
+                    if let Some(pg) = self.project.group_mut(pid) {
+                        pg.children.push(n.clone());
+                    } else {
+                        self.project.root.push(n.clone());
+                    }
+                }
+                (None, Node::Group(_)) => self.project.root.push(n.clone()),
+                (None, Node::Cube(cid)) => {
+                    // Append to the root group of the first cube's root part when possible,
+                    // otherwise place at root level.
+                    let home = self
+                        .project
+                        .groups
+                        .iter()
+                        .filter(|g| self.project.parent_of(&Node::Group(g.uuid.clone())).is_none())
+                        .find(|g| g.children.iter().any(|c| matches!(c, Node::Cube(id) if id == cid)))
+                        .map(|g| g.uuid.clone());
+                    match home {
+                        Some(gid) => {
+                            if let Some(g) = self.project.group_mut(&gid) {
+                                g.children.push(n.clone());
+                            }
+                        }
+                        None => self.project.root.push(n.clone()),
+                    }
+                }
+            }
+        }
+        self.select_many(new_nodes);
+        self.ui.paste_count += 1;
+        self.anim_rev += 1;
+        self.mark_dirty();
+        self.toast("Pasted");
+    }
+
+    // -----------------------------------------------------------------------
+    // Select / transform actions (Blockbench Edit + Transform menus)
+    // -----------------------------------------------------------------------
+
+    pub fn select_all(&mut self) {
+        let nodes: Vec<Node> = self
+            .project
+            .all_nodes()
+            .into_iter()
+            .filter(|n| !self.ui.locked.contains(node_id(n)))
+            .collect();
+        self.select_many(nodes);
+        self.toast("Selected all elements");
+    }
+
+    pub fn unselect_all(&mut self) {
+        self.selection = None;
+        self.selection_set.clear();
+        self.ui.selected_keyframe = None;
+        self.bump_scene();
+    }
+
+    pub fn invert_selection(&mut self) {
+        let current = self.selection_set.clone();
+        let nodes: Vec<Node> = self
+            .project
+            .all_nodes()
+            .into_iter()
+            .filter(|n| !current.contains(n) && !self.ui.locked.contains(node_id(n)))
+            .collect();
+        self.select_many(nodes);
+    }
+
+    /// Cube UUIDs of every cube touched by the current selection (including
+    /// cubes nested inside selected groups), without duplicates.
+    pub fn selected_cube_ids(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for node in self.selected_nodes() {
+            match node {
+                Node::Cube(id) => {
+                    if self.project.cube(&id).is_some() && !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
+                Node::Group(id) => {
+                    for cid in crate::render::scene::group_cubes(&self.project, &id) {
+                        if !out.contains(&cid) {
+                            out.push(cid);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn selection_bounds(&self) -> Option<(glam::Vec3, glam::Vec3)> {
+        let ids = self.selected_cube_ids();
+        if ids.is_empty() {
+            return None;
+        }
+        let mut min = glam::Vec3::splat(f32::INFINITY);
+        let mut max = glam::Vec3::splat(f32::NEG_INFINITY);
+        for cid in ids {
+            if let Some(c) = self.project.cube(&cid) {
+                let (a, b) = c.inflated_bounds();
+                for i in 0..3 {
+                    min[i] = min[i].min(a[i]);
+                    max[i] = max[i].max(b[i]);
+                }
+            }
+        }
+        if min.is_finite() && max.is_finite() {
+            Some((min, max))
+        } else {
+            None
+        }
+    }
+
+    /// Rotates the current selection by `angle_deg` around a world axis
+    /// (0 = X, 1 = Y, 2 = Z), centered on the selection bounds.
+    pub fn rotate_selected(&mut self, axis: usize, angle_deg: f32) {
+        let nodes = self.top_level_selection();
+        if nodes.is_empty() || self.selected_cube_ids().is_empty() {
+            return;
+        }
+        let Some((min, max)) = self.selection_bounds() else { return };
+        let center = (min + max) * 0.5;
+        let rot = match axis {
+            0 => glam::Mat4::from_rotation_x(angle_deg.to_radians()),
+            1 => glam::Mat4::from_rotation_y(angle_deg.to_radians()),
+            _ => glam::Mat4::from_rotation_z(angle_deg.to_radians()),
+        };
+        self.push_undo();
+        for node in &nodes {
+            match node {
+                Node::Cube(id) => {
+                    if let Some(c) = self.project.cube_mut(id) {
+                        let mut lo = glam::Vec3::splat(f32::INFINITY);
+                        let mut hi = glam::Vec3::splat(f32::NEG_INFINITY);
+                        for mask in 0..8 {
+                            let p = glam::Vec3::new(
+                                if mask & 1 == 0 { c.from[0] } else { c.to[0] },
+                                if mask & 2 == 0 { c.from[1] } else { c.to[1] },
+                                if mask & 4 == 0 { c.from[2] } else { c.to[2] },
+                            );
+                            let q = rot.transform_point3(p - center) + center;
+                            lo = lo.min(q);
+                            hi = hi.max(q);
+                        }
+                        c.from = [clean_float(lo.x), clean_float(lo.y), clean_float(lo.z)];
+                        c.to = [clean_float(hi.x), clean_float(hi.y), clean_float(hi.z)];
+                        let o = rot.transform_point3(glam::Vec3::from_array(c.origin) - center) + center;
+                        c.origin = [clean_float(o.x), clean_float(o.y), clean_float(o.z)];
+                        let m = rot * crate::render::scene::euler_xyz_matrix(c.rotation);
+                        c.rotation = euler_xyz_from_matrix(m);
+                    }
+                }
+                Node::Group(id) => {
+                    if let Some(g) = self.project.group_mut(id) {
+                        let o = rot.transform_point3(glam::Vec3::from_array(g.origin) - center) + center;
+                        g.origin = [clean_float(o.x), clean_float(o.y), clean_float(o.z)];
+                        let m = rot * crate::render::scene::euler_xyz_matrix(g.rotation);
+                        g.rotation = euler_xyz_from_matrix(m);
+                    }
+                }
+            }
+        }
+        self.anim_rev += 1;
+        self.mark_dirty();
+        self.toast(format!("Rotated {:.0} deg", angle_deg));
+    }
+
+    /// Mirrors the selection across an axis plane. `in_place` mirrors around the
+    /// selection center; otherwise the mirror plane passes through world origin.
+    pub fn flip_selected(&mut self, axis: usize, in_place: bool) {
+        let nodes = self.top_level_selection();
+        if nodes.is_empty() || self.selected_cube_ids().is_empty() {
+            return;
+        }
+        let Some((min, max)) = self.selection_bounds() else { return };
+        let center = if in_place { (min + max) * 0.5 } else { glam::Vec3::ZERO };
+        let mut mirror = glam::Mat4::IDENTITY;
+        mirror.x_axis[axis] = -1.0;
+        self.push_undo();
+        for node in &nodes {
+            match node {
+                Node::Cube(id) => {
+                    if let Some(c) = self.project.cube_mut(id) {
+                        let a = 2.0 * center[axis] - c.from[axis];
+                        let b = 2.0 * center[axis] - c.to[axis];
+                        c.from[axis] = clean_float(a.min(b));
+                        c.to[axis] = clean_float(a.max(b));
+                        c.origin[axis] = clean_float(2.0 * center[axis] - c.origin[axis]);
+                        let r = crate::render::scene::euler_xyz_matrix(c.rotation);
+                        let m = mirror * r * mirror;
+                        c.rotation = euler_xyz_from_matrix(m);
+                        match axis {
+                            0 => c.faces.swap(1, 3),
+                            1 => c.faces.swap(4, 5),
+                            _ => c.faces.swap(0, 2),
+                        }
+                        if c.box_uv {
+                            c.mirror_uv = !c.mirror_uv;
+                        }
+                    }
+                }
+                Node::Group(id) => {
+                    if let Some(g) = self.project.group_mut(id) {
+                        g.origin[axis] = clean_float(2.0 * center[axis] - g.origin[axis]);
+                        let r = crate::render::scene::euler_xyz_matrix(g.rotation);
+                        let m = mirror * r * mirror;
+                        g.rotation = euler_xyz_from_matrix(m);
+                    }
+                }
+            }
+        }
+        self.anim_rev += 1;
+        self.mark_dirty();
+        self.toast(if in_place { "Flipped in place" } else { "Flipped" });
+    }
+
+    /// Moves pivots of the selection to the center of its bounds.
+    /// `axes` selects which coordinates to center (X/Y/Z).
+    pub fn center_selected_pivots(&mut self, axes: [bool; 3]) {
+        let nodes = self.top_level_selection();
+        let Some((min, max)) = self.selection_bounds() else { return };
+        let center = (min + max) * 0.5;
+        self.push_undo();
+        for node in &nodes {
+            match node {
+                Node::Cube(id) => {
+                    if let Some(c) = self.project.cube_mut(id) {
+                        for i in 0..3 {
+                            if axes[i] {
+                                c.origin[i] = clean_float(center[i]);
+                            }
+                        }
+                    }
+                }
+                Node::Group(id) => {
+                    if let Some(g) = self.project.group_mut(id) {
+                        for i in 0..3 {
+                            if axes[i] {
+                                g.origin[i] = clean_float(center[i]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.anim_rev += 1;
+        self.mark_dirty();
+        self.toast("Centered pivot point");
+    }
+
+    /// Toggles one of the per-element properties exposed by the Transform menu.
+    pub fn toggle_selected_flag(&mut self, flag: &str) {
+        let nodes = self.top_level_selection();
+        if nodes.is_empty() {
+            return;
+        }
+        self.push_undo();
+        let mut any_change = false;
+        for node in &nodes {
+            match (node, flag) {
+                (Node::Cube(id), "visibility") => {
+                    if let Some(c) = self.project.cube_mut(id) {
+                        c.visibility = !c.visibility;
+                        any_change = true;
+                    }
+                }
+                (Node::Cube(id), "export") => {
+                    if let Some(c) = self.project.cube_mut(id) {
+                        c.export = !c.export;
+                        any_change = true;
+                    }
+                }
+                (Node::Cube(id), "shade") => {
+                    if let Some(c) = self.project.cube_mut(id) {
+                        c.shade = !c.shade;
+                        any_change = true;
+                    }
+                }
+                (Node::Cube(id), "mirror_uv") => {
+                    if let Some(c) = self.project.cube_mut(id) {
+                        c.mirror_uv = !c.mirror_uv;
+                        any_change = true;
+                    }
+                }
+                (Node::Cube(id), "lock") => {
+                    if self.ui.locked.contains(id) {
+                        self.ui.locked.remove(id);
+                    } else {
+                        self.ui.locked.insert(id.clone());
+                    }
+                    any_change = true;
+                }
+                (Node::Group(id), "visibility") => {
+                    if let Some(g) = self.project.group_mut(id) {
+                        g.visibility = !g.visibility;
+                        any_change = true;
+                    }
+                }
+                (Node::Group(id), "export") => {
+                    if let Some(g) = self.project.group_mut(id) {
+                        g.export = !g.export;
+                        any_change = true;
+                    }
+                }
+                (Node::Group(id), "lock") => {
+                    if self.ui.locked.contains(id) {
+                        self.ui.locked.remove(id);
+                    } else {
+                        self.ui.locked.insert(id.clone());
+                    }
+                    any_change = true;
+                }
+                _ => {}
+            }
+        }
+        if any_change {
+            self.anim_rev += 1;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn unlock_everything(&mut self) {
+        if !self.ui.locked.is_empty() {
+            self.ui.locked.clear();
+            self.mark_dirty();
+            self.toast("Unlocked all elements");
+        }
+    }
+
+    /// Find & replace cube/group names (Edit > Find and Replace).
+    pub fn find_replace_names(&mut self, find: &str, replace: &str) -> usize {
+        if find.is_empty() {
+            return 0;
+        }
+        let mut count = 0;
+        for c in &mut self.project.cubes {
+            if c.name.contains(find) {
+                c.name = c.name.replace(find, replace);
+                count += 1;
+            }
+        }
+        for g in &mut self.project.groups {
+            if g.name.contains(find) {
+                g.name = g.name.replace(find, replace);
+                count += 1;
+            }
+        }
+        if count > 0 {
+            self.mark_dirty();
+            self.toast(format!("Replaced names in {count} element(s)"));
+        }
+        count
+    }
+
+    pub fn update_title(&mut self, ctx: &egui::Context) {
+        if self.title_dirty {
+            self.title_dirty = false;
+            let mark = if self.dirty { "* " } else { "" };
+            let title = format!("{mark}{} - Rustbench", self.project.name);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+    }
+
+    /// Starts inline renaming of the primary selected node (F2 / context menu).
+    pub fn begin_rename_selected(&mut self) {
+        let Some(node) = self.selection.clone() else { return };
+        let name = match &node {
+            Node::Cube(id) => self.project.cube(id).map(|c| c.name.clone()),
+            Node::Group(id) => self.project.group(id).map(|g| g.name.clone()),
+        }
+        .unwrap_or_default();
+        self.ui.rename = Some((node, name));
+        self.ui.rename_focus = true;
+        self.ui.right_tab = crate::ui::RightTab::Element;
+    }
+
+    /// Toggles Blockbench's "Box UV" mode on every selected cube, converting the
+    /// UVs so switching between modes preserves the current mapping.
+    pub fn toggle_box_uv_selected(&mut self) {
+        let ids = self.selected_cube_ids();
+        if ids.is_empty() {
+            return;
+        }
+        self.push_undo();
+        for cid in ids {
+            if let Some(c) = self.project.cube_mut(&cid) {
+                if c.box_uv {
+                    let eff = c.effective_uvs();
+                    for i in 0..6 {
+                        c.faces[i].uv = eff[i];
+                    }
+                    c.box_uv = false;
+                } else {
+                    c.box_uv = true;
+                }
+            }
+        }
+        self.anim_rev += 1;
+        self.mark_dirty();
+        self.toast("Toggled Box UV");
+    }
+
+    /// Rotates the selected face's texture by 90 degrees steps on selected cubes.
+    pub fn rotate_selected_face_uv(&mut self, delta: i32) {
+        let ids = self.selected_cube_ids();
+        if ids.is_empty() {
+            return;
+        }
+        let fi = self.ui.selected_face.min(5);
+        self.push_undo();
+        for cid in ids {
+            if let Some(c) = self.project.cube_mut(&cid) {
+                c.faces[fi].rotation = (c.faces[fi].rotation + delta / 90).rem_euclid(4);
+            }
+        }
+        self.anim_rev += 1;
+        self.mark_dirty();
     }
 
     pub fn select(&mut self, node: Option<Node>) {
-        if self.selection != node {
-            self.selection = node;
+        if self.selection != node || self.selection_set.len() > usize::from(node.is_some()) {
+            self.selection = node.clone();
+            self.selection_set = node.into_iter().collect();
+            self.ui.selected_keyframe = None;
             self.bump_scene();
+        }
+    }
+
+    /// Switches top-level editor mode, matching Blockbench's Edit/Paint/Animate tabs.
+    pub fn set_mode(&mut self, mode: EditorMode) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        match mode {
+            EditorMode::Edit => {
+                if self.ui.right_tab == crate::ui::RightTab::Animations {
+                    self.ui.right_tab = crate::ui::RightTab::Element;
+                }
+            }
+            EditorMode::Paint => {
+                if self.ui.tex_tool == PaintTool::None {
+                    self.ui.tex_tool = PaintTool::Paint;
+                }
+            }
+            EditorMode::Animate => {
+                self.ui.selected_keyframe = None;
+            }
+        }
+        self.bump_scene();
+    }
+
+    /// Ctrl+click selection: toggles a node in the multi-selection.
+    pub fn toggle_select(&mut self, node: Node) {
+        if let Some(pos) = self.selection_set.iter().position(|n| n == &node) {
+            self.selection_set.remove(pos);
+            if self.selection.as_ref() == Some(&node) {
+                self.selection = self.selection_set.last().cloned();
+            }
+        } else {
+            self.selection_set.push(node.clone());
+            self.selection = Some(node);
+        }
+        self.ui.selected_keyframe = None;
+        self.bump_scene();
+    }
+
+    pub fn select_many(&mut self, nodes: Vec<Node>) {
+        self.selection_set = nodes;
+        self.selection = self.selection_set.last().cloned();
+        self.bump_scene();
+    }
+
+    pub fn is_selected(&self, node: &Node) -> bool {
+        self.selection_set.iter().any(|n| n == node)
+    }
+
+    /// All selected nodes (falls back to the primary selection).
+    pub fn selected_nodes(&self) -> Vec<Node> {
+        if !self.selection_set.is_empty() {
+            return self.selection_set.clone();
+        }
+        self.selection.iter().cloned().collect()
+    }
+
+    fn retain_valid_selection(&mut self) {
+        self.selection_set.retain(|n| self.project.contains_node(n));
+        if let Some(sel) = &self.selection {
+            if !self.project.contains_node(sel) {
+                self.selection = self.selection_set.last().cloned();
+            }
+        } else {
+            self.selection = self.selection_set.last().cloned();
         }
     }
 
@@ -803,6 +1712,160 @@ impl RustbenchApp {
         self.mark_dirty();
     }
 
+    /// Paints a square brush footprint centered on a texture pixel.
+    pub fn paint_brush(&mut self, tex_index: usize, x: i32, y: i32, color: [u8; 4], brush: u32) {
+        let r = (brush.max(1) as i32 - 1) / 2;
+        for oy in -r..=r {
+            for ox in -r..=r {
+                self.paint_pixel(tex_index, x + ox, y + oy, color);
+            }
+        }
+    }
+
+    /// Bucket fill (flood fill) on the selected texture.
+    pub fn flood_fill_pixel(&mut self, tex_index: usize, x: i32, y: i32, color: [u8; 4]) -> bool {
+        let Some(t) = self.project.textures.get_mut(tex_index) else { return false };
+        let (w, h) = (t.width as i32, t.height as i32);
+        if x < 0 || y < 0 || x >= w || y >= h {
+            return false;
+        }
+        let off = |px: i32, py: i32| ((py as u32 * t.width + px as u32) * 4) as usize;
+        let start = off(x, y);
+        if start + 4 > t.rgba.len() {
+            return false;
+        }
+        let target = [t.rgba[start], t.rgba[start + 1], t.rgba[start + 2], t.rgba[start + 3]];
+        if target == color {
+            return false;
+        }
+        let mut stack = vec![(x, y)];
+        let mut visited = vec![false; (w as usize) * (h as usize)];
+        let mut painted = false;
+        while let Some((px, py)) = stack.pop() {
+            if px < 0 || py < 0 || px >= w || py >= h {
+                continue;
+            }
+            let vi = (py as usize) * (w as usize) + px as usize;
+            if visited[vi] {
+                continue;
+            }
+            visited[vi] = true;
+            let o = off(px, py);
+            if o + 4 > t.rgba.len() {
+                continue;
+            }
+            if [t.rgba[o], t.rgba[o + 1], t.rgba[o + 2], t.rgba[o + 3]] != target {
+                continue;
+            }
+            t.rgba[o..o + 4].copy_from_slice(&color);
+            painted = true;
+            stack.push((px + 1, py));
+            stack.push((px - 1, py));
+            stack.push((px, py + 1));
+            stack.push((px, py - 1));
+        }
+        if painted {
+            t.dirty = true;
+            self.texture_rev += 1;
+            self.mark_dirty();
+        }
+        painted
+    }
+
+    /// Image-level operations (Image menu): flip, rotate, invert, desaturate.
+    pub fn apply_texture_operation(&mut self, op: &str) -> bool {
+        let Some(ti) = self.selected_texture_index() else {
+            self.toast("No texture selected");
+            return false;
+        };
+        self.push_undo();
+        let changed = {
+            let t = &mut self.project.textures[ti];
+            let w = t.width as usize;
+            let h = t.height as usize;
+            if t.rgba.len() != w * h * 4 {
+                return false;
+            }
+            match op {
+                "flip_x" => {
+                    for y in 0..h {
+                        for x in 0..w / 2 {
+                            let a = (y * w + x) * 4;
+                            let b = (y * w + (w - 1 - x)) * 4;
+                            for k in 0..4 {
+                                t.rgba.swap(a + k, b + k);
+                            }
+                        }
+                    }
+                    true
+                }
+                "flip_y" => {
+                    for y in 0..h / 2 {
+                        for x in 0..w {
+                            let a = (y * w + x) * 4;
+                            let b = ((h - 1 - y) * w + x) * 4;
+                            for k in 0..4 {
+                                t.rgba.swap(a + k, b + k);
+                            }
+                        }
+                    }
+                    true
+                }
+                "rotate_cw" | "rotate_ccw" => {
+                    let mut out = vec![0u8; w * h * 4];
+                    let (nw, nh) = (h, w);
+                    let cw = op == "rotate_cw";
+                    for y in 0..h {
+                        for x in 0..w {
+                            let nx = if cw { h - 1 - y } else { y };
+                            let ny = if cw { x } else { w - 1 - x };
+                            let src = (y * w + x) * 4;
+                            let dst = (ny * nw + nx) * 4;
+                            out[dst..dst + 4].copy_from_slice(&t.rgba[src..src + 4]);
+                        }
+                    }
+                    t.rgba = out;
+                    t.width = nw as u32;
+                    t.height = nh as u32;
+                    true
+                }
+                "invert" => {
+                    for px in t.rgba.chunks_exact_mut(4) {
+                        px[0] = 255 - px[0];
+                        px[1] = 255 - px[1];
+                        px[2] = 255 - px[2];
+                    }
+                    true
+                }
+                "grayscale" => {
+                    for px in t.rgba.chunks_exact_mut(4) {
+                        let l = ((px[0] as u32 * 30 + px[1] as u32 * 59 + px[2] as u32 * 11) / 100) as u8;
+                        px[0] = l;
+                        px[1] = l;
+                        px[2] = l;
+                    }
+                    true
+                }
+                "clear" => {
+                    t.rgba.fill(0);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            if let Some(t) = self.project.textures.get_mut(ti) {
+                t.dirty = true;
+            }
+            self.texture_rev += 1;
+            self.mark_dirty();
+            self.toast(format!("Texture: {}", op.replace('_', " ")));
+        } else {
+            self.undo_stack.pop();
+        }
+        changed
+    }
+
     pub fn refresh_egui_textures(&mut self, ctx: &egui::Context) {
         for t in &self.project.textures {
             let need = match self.ui.egui_textures.get(&t.uuid) {
@@ -835,8 +1898,249 @@ impl RustbenchApp {
     pub fn select_animation(&mut self, index: Option<usize>) {
         self.anim.selected = index;
         self.anim.time_ms = 0.0;
+        self.ui.selected_keyframe = None;
         self.anim_rev += 1;
         self.scene_rev += 1;
+    }
+
+    pub fn anim_duration(&self, idx: usize) -> f32 {
+        self.project
+            .cpm
+            .animations
+            .get(idx)
+            .and_then(|(_, v)| v.get("duration"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1000.0)
+            .max(1.0) as f32
+    }
+
+    pub fn anim_frame_count(&self, idx: usize) -> usize {
+        self.project
+            .cpm
+            .animations
+            .get(idx)
+            .and_then(|(_, v)| v.get("frames"))
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0)
+    }
+
+    /// Nearest frame index for a time in milliseconds.
+    pub fn anim_frame_at_time(&self, idx: usize, time_ms: f32) -> usize {
+        let n = self.anim_frame_count(idx);
+        if n == 0 {
+            return 0;
+        }
+        let dur = self.anim_duration(idx);
+        let fpos = (time_ms.clamp(0.0, dur - 0.001) / dur * n as f32).floor();
+        (fpos as usize).min(n - 1)
+    }
+
+    /// Creates a new empty CPM animation and selects it.
+    pub fn add_cpm_animation(&mut self) {
+        self.push_undo();
+        let n = self.project.cpm.animations.len() + 1;
+        let file = format!("v_global_animation_{}.json", uuid::Uuid::new_v4().simple());
+        let value = serde_json::json!({
+            "name": format!("animation{n}"),
+            "duration": 1000,
+            "loop": true,
+            "additive": false,
+            "frames": [{ "time": 0, "components": [] }],
+        });
+        self.project.cpm.animations.push((file, value));
+        let last = self.project.cpm.animations.len() - 1;
+        self.select_animation(Some(last));
+        self.mark_dirty();
+        self.toast("Added CPM animation");
+    }
+
+    pub fn delete_cpm_animation(&mut self, idx: usize) {
+        if idx >= self.project.cpm.animations.len() {
+            return;
+        }
+        self.push_undo();
+        self.project.cpm.animations.remove(idx);
+        self.select_animation(None);
+        self.mark_dirty();
+        self.toast("Deleted animation");
+    }
+
+    /// Adds (or selects) a keyframe for `store_id` at the frame nearest to the
+    /// playhead. When `store_id` is `None` the selected bone/cube's storeID is used.
+    pub fn anim_add_keyframe(&mut self, store_id: Option<i64>) -> bool {
+        let Some(ai) = self.anim.selected else {
+            self.toast("Select an animation first");
+            return false;
+        };
+        let sid = store_id.or_else(|| match &self.selection {
+            Some(Node::Cube(id)) => self.project.cube(id).map(|c| c.store_id),
+            Some(Node::Group(id)) => self.project.group(id).map(|g| g.store_id),
+            None => None,
+        });
+        let Some(sid) = sid else {
+            self.toast("Select a bone or cube to keyframe");
+            return false;
+        };
+        let frame = self.anim_frame_at_time(ai, self.anim.time_ms);
+        let n = self.anim_frame_count(ai);
+        if frame >= n {
+            self.toast("Animation has no frames");
+            return false;
+        }
+        let (rest_pos, rest_rot) = rest_pose_for_store(&self.project, sid).unwrap_or(([0.0; 3], [0.0; 3]));
+        let Some(frames) = self
+            .project
+            .cpm
+            .animations
+            .get_mut(ai)
+            .and_then(|(_, v)| v.get_mut("frames"))
+            .and_then(|f| f.as_array_mut())
+        else {
+            return false;
+        };
+        let Some(fr) = frames.get_mut(frame) else { return false };
+        if !fr.get("components").map(|c| c.is_array()).unwrap_or(false) {
+            if let Some(obj) = fr.as_object_mut() {
+                obj.insert("components".into(), serde_json::json!([]));
+            }
+        }
+        let Some(comps) = fr.get_mut("components").and_then(|c| c.as_array_mut()) else { return false };
+        let existing = comps.iter().position(|c| c.get("storeID").and_then(|v| v.as_i64()) == Some(sid));
+        if let Some(i) = existing {
+            // Ensure the keyframe is reset to the rest pose when re-created.
+            let comp = &mut comps[i];
+            if let Some(o) = comp.as_object_mut() {
+                o.insert("pos".into(), vec3_json(rest_pos));
+                o.insert("rotation".into(), vec3_json(rest_rot));
+                o.insert("scale".into(), vec3_json([1.0, 1.0, 1.0]));
+                o.insert("show".into(), serde_json::json!(true));
+            }
+        } else {
+            comps.push(serde_json::json!({
+                "storeID": sid,
+                "pos": { "x": rest_pos[0], "y": rest_pos[1], "z": rest_pos[2] },
+                "rotation": { "x": rest_rot[0], "y": rest_rot[1], "z": rest_rot[2] },
+                "scale": { "x": 1.0, "y": 1.0, "z": 1.0 },
+                "show": true,
+                "color": "0",
+            }));
+        }
+        self.ui.selected_keyframe = Some((sid, frame));
+        self.anim_rev += 1;
+        self.mark_dirty();
+        self.anim.playing = false;
+        self.toast(format!("Keyframe at frame {} for storeID {}", frame + 1, sid));
+        true
+    }
+
+    /// Removes a keyframe component from an animation frame.
+    pub fn anim_remove_keyframe(&mut self, anim_idx: usize, frame_idx: usize, store_id: i64) {
+        self.push_undo();
+        let Some(frames) = self
+            .project
+            .cpm
+            .animations
+            .get_mut(anim_idx)
+            .and_then(|(_, v)| v.get_mut("frames"))
+            .and_then(|f| f.as_array_mut())
+        else {
+            return;
+        };
+        let Some(fr) = frames.get_mut(frame_idx) else { return };
+        let Some(comps) = fr.get_mut("components").and_then(|c| c.as_array_mut()) else { return };
+        comps.retain(|c| c.get("storeID").and_then(|v| v.as_i64()) != Some(store_id));
+        self.ui.selected_keyframe = None;
+        self.anim_rev += 1;
+        self.mark_dirty();
+    }
+
+    /// Writes an edited keyframe component back into the animation JSON.
+    pub fn anim_write_component(&mut self, anim_idx: usize, frame_idx: usize, store_id: i64, comp: &serde_json::Value) {
+        let Some(frames) = self
+            .project
+            .cpm
+            .animations
+            .get_mut(anim_idx)
+            .and_then(|(_, v)| v.get_mut("frames"))
+            .and_then(|f| f.as_array_mut())
+        else {
+            return;
+        };
+        let Some(fr) = frames.get_mut(frame_idx) else { return };
+        let Some(comps) = fr.get_mut("components").and_then(|c| c.as_array_mut()) else { return };
+        if let Some(slot) = comps.iter_mut().find(|c| c.get("storeID").and_then(|v| v.as_i64()) == Some(store_id)) {
+            *slot = comp.clone();
+        } else {
+            comps.push(comp.clone());
+        }
+        self.anim_rev += 1;
+        self.scene_rev += 1;
+        self.mark_dirty();
+    }
+
+    /// Duplicates the current frame at the end of the animation.
+    pub fn anim_add_frame(&mut self, anim_idx: usize) {
+        let new_frame = self
+            .project
+            .cpm
+            .animations
+            .get(anim_idx)
+            .and_then(|(_, val)| val.get("frames"))
+            .and_then(|f| f.as_array())
+            .and_then(|frames| frames.last().cloned())
+            .map(|mut f| {
+                if let Some(o) = f.as_object_mut() {
+                    o.insert("time".into(), serde_json::json!(0));
+                }
+                f
+            })
+            .unwrap_or_else(|| serde_json::json!({ "components": [] }));
+        self.push_undo();
+        let Some(frames) = self
+            .project
+            .cpm
+            .animations
+            .get_mut(anim_idx)
+            .and_then(|(_, val)| val.get_mut("frames"))
+            .and_then(|f| f.as_array_mut())
+        else {
+            self.undo_stack.pop();
+            return;
+        };
+        frames.push(new_frame);
+        self.anim_rev += 1;
+        self.mark_dirty();
+        self.toast("Added frame");
+    }
+
+    /// Removes a frame from a CPM animation (always keeps at least one frame).
+    pub fn anim_remove_frame(&mut self, anim_idx: usize, frame_idx: usize) {
+        let count = self.anim_frame_count(anim_idx);
+        if count <= 1 {
+            self.toast("An animation needs at least one frame");
+            return;
+        }
+        if frame_idx >= count {
+            return;
+        }
+        self.push_undo();
+        let Some(frames) = self
+            .project
+            .cpm
+            .animations
+            .get_mut(anim_idx)
+            .and_then(|(_, v)| v.get_mut("frames"))
+            .and_then(|f| f.as_array_mut())
+        else {
+            return;
+        };
+        if frame_idx < frames.len() {
+            frames.remove(frame_idx);
+        }
+        self.ui.selected_keyframe = None;
+        self.anim_rev += 1;
+        self.mark_dirty();
     }
 
     /// Recomputes animation overrides for the current time; bumps scene rev on change.
@@ -939,8 +2243,8 @@ impl RustbenchApp {
             renderer.ensure_target(&rs.device, &mut egui_renderer, size_px)
         };
         let vp = self.camera.view_proj(aspect);
-        // Background: Blockbench-like dark blue-gray.
-        renderer.render(&rs.device, &rs.queue, vp, eye, [0.086, 0.098, 0.122, 1.0]);
+        // Background: Blockbench-like dark blue-gray, with optional checkerboard.
+        renderer.render(&rs.device, &rs.queue, vp, eye, [0.063, 0.075, 0.086, 1.0], self.show_checker_bg);
         Some(tex_id)
     }
 
@@ -955,24 +2259,31 @@ impl RustbenchApp {
         let (o, d) = self.camera.ray_ndc(nx, ny, aspect);
         let anim = if self.anim_overrides.is_empty() { None } else { Some(&self.anim_overrides) };
         let prefer_group = modifiers.ctrl || modifiers.command;
-        match pick_target(&self.project, anim, o, d, prefer_group) {
+        match pick_target(&self.project, anim, o, d, false) {
             Some(node) => {
+                if prefer_group {
+                    // Ctrl+click toggles the hovered element in the multi-selection.
+                    self.toggle_select(node);
+                    return;
+                }
                 // Clicking an already selected cube selects its parent group.
-                if !prefer_group {
-                    if let Some(prev) = &self.selection {
-                        if prev == &node {
-                            if let Node::Cube(cid) = &node {
-                                if let Some(pid) = self.project.parent_group_of_cube(cid) {
-                                    self.select(Some(Node::Group(pid)));
-                                    return;
-                                }
+                if let Some(prev) = &self.selection {
+                    if prev == &node {
+                        if let Node::Cube(cid) = &node {
+                            if let Some(pid) = self.project.parent_group_of_cube(cid) {
+                                self.select(Some(Node::Group(pid)));
+                                return;
                             }
                         }
                     }
                 }
                 self.select(Some(node));
             }
-            None => self.select(None),
+            None => {
+                if !prefer_group {
+                    self.select(None);
+                }
+            }
         }
     }
 
@@ -1037,6 +2348,50 @@ impl RustbenchApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
+}
+
+fn vec3_json(v: [f32; 3]) -> serde_json::Value {
+    serde_json::json!({ "x": v[0], "y": v[1], "z": v[2] })
+}
+
+pub fn node_id(node: &Node) -> &str {
+    match node {
+        Node::Cube(id) | Node::Group(id) => id,
+    }
+}
+
+/// Rounds away floating point noise after transforms and normalizes -0.
+fn clean_float(v: f32) -> f32 {
+    let r = (v * 10000.0).round() / 10000.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+fn snap_angle(deg: f32) -> f32 {
+    let snapped = (deg / 90.0).round() * 90.0;
+    if (deg - snapped).abs() < 1e-3 {
+        let n = ((snapped as i64 % 360) + 360) % 360;
+        if n > 180 { (n - 360) as f32 } else { n as f32 }
+    } else {
+        clean_float(deg)
+    }
+}
+
+/// Extracts Three.js-style XYZ Euler angles (degrees) from a rotation matrix.
+fn euler_xyz_from_matrix(m: glam::Mat4) -> [f32; 3] {
+    let m11 = m.x_axis.x;
+    let m12 = m.y_axis.x;
+    let m13 = m.z_axis.x;
+    let m22 = m.y_axis.y;
+    let m23 = m.z_axis.y;
+    let m32 = m.y_axis.z;
+    let m33 = m.z_axis.z;
+    let y = m13.clamp(-1.0, 1.0).asin();
+    let (x, z) = if m13.abs() < 0.9999999 {
+        ((-m23).atan2(m33), (-m12).atan2(m11))
+    } else {
+        (m32.atan2(m22), 0.0)
+    };
+    [snap_angle(x.to_degrees()), snap_angle(y.to_degrees()), snap_angle(z.to_degrees())]
 }
 
 fn insert_after(project: &mut Project, node: &Node, new_node: Node) {

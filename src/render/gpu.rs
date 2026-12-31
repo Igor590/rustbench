@@ -91,6 +91,30 @@ fn fs_translucent(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+const BG_SHADER: &str = r#"
+@vertex
+fn vs_bg(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    var p = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0)
+    );
+    let xy = p[vi];
+    return vec4<f32>(xy, 0.0, 1.0);
+}
+
+@fragment
+fn fs_bg(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let cell = 18.0;
+    let cx = i32(floor(pos.x / cell));
+    let cy = i32(floor(pos.y / cell));
+    let odd = ((cx + cy) & 1) == 1;
+    let c1 = vec3<f32>(0.0627, 0.0745, 0.0863);
+    let c2 = vec3<f32>(0.0863, 0.0980, 0.1137);
+    return vec4<f32>(select(c1, c2, odd), 1.0);
+}
+"#;
+
 const LINE_SHADER: &str = r#"
 struct Uniforms {
     view_proj: mat4x4<f32>,
@@ -169,6 +193,7 @@ fn make_buffers(device: &wgpu::Device, mb: &MeshBuffers) -> GpuBuffers {
 
 /// The wgpu scene renderer. Lives alongside the egui app.
 pub struct SceneRenderer {
+    bg_pipeline: wgpu::RenderPipeline,
     opaque_pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
@@ -294,6 +319,49 @@ impl SceneRenderer {
             label: Some("rustbench line shader"),
             source: wgpu::ShaderSource::Wgsl(LINE_SHADER.into()),
         });
+        let bg_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rustbench background shader"),
+            source: wgpu::ShaderSource::Wgsl(BG_SHADER.into()),
+        });
+        let bg_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("rustbench background pipeline"),
+            layout: Some(&line_layout),
+            vertex: wgpu::VertexState {
+                module: &bg_shader,
+                entry_point: Some("vs_bg"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &bg_shader,
+                entry_point: Some("fs_bg"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: OFFSCREEN_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
 
         let vertex_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
@@ -404,6 +472,7 @@ impl SceneRenderer {
         });
 
         Self {
+            bg_pipeline,
             opaque_pipeline,
             translucent_pipeline,
             line_pipeline,
@@ -546,8 +615,9 @@ impl SceneRenderer {
         self.target.as_ref().map(|t| t.size)
     }
 
-    /// Renders the uploaded mesh into the offscreen target.
-    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view_proj: Mat4, eye: Vec3, clear: [f32; 4]) {
+    /// Renders the uploaded mesh into the offscreen target. When `checker` is
+    /// set a subtle Blockbench-style checkerboard is drawn behind the scene.
+    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view_proj: Mat4, eye: Vec3, clear: [f32; 4], checker: bool) {
         let Some(target) = &self.target else { return };
         let Some(mesh) = &self.mesh else { return };
         let t0 = std::time::Instant::now();
@@ -586,6 +656,10 @@ impl SceneRenderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.uniform_bg, &[]);
+            if checker {
+                pass.set_pipeline(&self.bg_pipeline);
+                pass.draw(0..3, 0..1);
+            }
             let bg_for = |tex: &Option<String>| -> &wgpu::BindGroup {
                 match tex.as_ref().and_then(|id| self.texture_bind_groups.get(id)) {
                     Some(bg) => bg,
