@@ -126,11 +126,10 @@
 - Exported files were validated structurally in tests and by manual CLI runs; they were not opened
   in Minecraft, Blockbench or a third-party glTF viewer in this environment.
 - `.cpmmodel` binary files are not imported (out of scope; `.cpmproject` and `.bbmodel` are supported).
-- The update Restart button was not clicked in the automated run; the download/verify/swap path
-  was exercised end to end with a mock release (installed dialog shown, exe replaced, `.old`
-  backup kept) and the live GitHub API was checked with `--check-update`. The v0.5.0 release was
-  checked from the installed v0.4.0 build with `--check-update` (`latest: v0.5.0`), but a real
-  in-place self-update was not clicked through inside the GUI.
+- The update **Restart now** button was not clicked in the automated run; the download/verify/swap
+  path was exercised end to end with a mock release and live from a copy of v0.4.0 to the published
+  v0.5.0 release (installed dialog shown, exe replaced, `.old` backup kept). The real in-place
+  swap of the installed copy on this machine is left to the user.
 
 ## 7. Final gate
 `python3 <skill>/scripts/verify_gate.py --root .` — not runnable here (no Python). Manual gate:

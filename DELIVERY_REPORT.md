@@ -71,7 +71,8 @@ Two real models ship as fixtures and cover the README, screenshots, tests and be
 |---|---|
 | `cargo build --release` | PASS (0 warnings) |
 | `cargo test --release` | PASS — 68/68 (8 update + 9 CPM animation + 6 codec/round-trip + 13 renderer/scene + 19 editor actions + 13 parity) |
-| Update checker against live GitHub API (`rustbench --check-update`, v0.5.0 build before publish) | PASS — `current: v0.5.0`, `latest: v0.4.0`, exe asset 18,968,576 bytes with matching SHA-256, reports the update state correctly |
+| Update checker against live GitHub API (`rustbench --check-update`, v0.5.0 build and v0.4.0 build after publishing v0.5.0) | PASS — v0.4.0: `latest: v0.5.0`, exe asset 19,068,416 bytes matching SHA-256, `update available: v0.5.0`; v0.5.0: `up to date` |
+| Live update v0.4.0 -> v0.5.0 (copy of the v0.4.0 exe, auto-download hook, real GitHub release) | PASS — downloaded real `rustbench.exe`, verified size/SHA-256, replaced its own exe (`rustbench.exe.old` kept), showing "Rustbench v0.5.0 is installed" |
 | Windows console behaviour (release exe) | PASS — PE subsystem 2 (GUI, no console window); `--help`/`--info`/`--bench` attach to the parent console and print; `cmd /c "... --info ... > file 2>&1"` redirects into the file and exits 0 |
 | Animated texture preview in the GUI | PASS — same fixture captured at t=100 ms and t=600 ms; only the animated region's pixels change (8x8 probe: 9 diff pixels inside its viewport bounds), 64x64 demo region switches cyan -> magenta |
 | Update end-to-end with local mock release (auto-check, dialog, curl download, size/SHA-256 verify, swap, installed dialog) | PASS — copied exe replaced by the mock payload, `.old` backup kept, installed dialog rendered |

@@ -474,8 +474,11 @@ cargo test
 
 The updater was also verified end to end against a local mock release server (auto-check opens
 the available dialog, download through `curl.exe`, size + SHA-256 verification, swap of a copied
-executable and the installed/restart dialog) and against the live GitHub API via
-`rustbench --check-update`.
+executable and the installed/restart dialog), against the live GitHub API via
+`rustbench --check-update`, and live from v0.4.0 to v0.5.0: a copy of the v0.4.0 build run with
+the auto-download hook fetched the published v0.5.0 release, verified its size and SHA-256,
+replaced its own executable (kept as `rustbench.exe.old`) and showed "Rustbench v0.5.0 is
+installed".
 
 The Windows console fix was verified on the release executable: the PE subsystem is `2` (GUI),
 `--help` / `--info` / `--bench` run from PowerShell share the parent console and print normally,
