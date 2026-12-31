@@ -228,7 +228,7 @@ $env:RUSTBENCH_OPEN   = "$HOME\Downloads\red - BASE.cpmproject"
 $env:RUSTBENCH_SELECT = "cube"
 $env:RUSTBENCH_MODE   = "edit"           # paint | animate
 $env:RUSTBENCH_TAB    = "element"        # project | textures
-$env:RUSTBENCH_SCREENSHOT        = "docs\screenshots\red-base\editor.png"
+$env:RUSTBENCH_SCREENSHOT        = "docs\screenshots\editor.png"
 $env:RUSTBENCH_SCREENSHOT_FRAMES = "60"
 .\target\release\rustbench.exe
 ```
